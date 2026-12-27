@@ -45,7 +45,7 @@ bool alo_left_phone_follow(struct alo_left_phone *l, bool walking, uint32_t elap
 
 //! A palm that covers the screen on purpose lies there for a second and lifts. A sleeve and a
 //! pillow stay.
-#define ALO_PALM_MIN_MS 1000
+#define ALO_PALM_MIN_MS 450
 #define ALO_PALM_MAX_MS 4000
 static inline bool alo_palm_is_meant(uint64_t down_ms, uint64_t up_ms) {
   return down_ms != 0 && up_ms - down_ms >= ALO_PALM_MIN_MS && up_ms - down_ms <= ALO_PALM_MAX_MS;

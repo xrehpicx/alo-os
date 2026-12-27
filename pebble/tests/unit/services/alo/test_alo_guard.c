@@ -129,8 +129,8 @@ PBL_TEST(alo_guard, not_left_the_phone) {
 }
 
 PBL_TEST(alo_guard, a_palm_and_a_pillow) {
-  pbl_test_assert(!alo_palm_is_meant(s_now, s_now + 900));
-  pbl_test_assert(alo_palm_is_meant(s_now, s_now + 1000));
+  pbl_test_assert(!alo_palm_is_meant(s_now, s_now + 400));
+  pbl_test_assert(alo_palm_is_meant(s_now, s_now + 450));
   pbl_test_assert(alo_palm_is_meant(s_now, s_now + 4000));
   pbl_test_assert(!alo_palm_is_meant(s_now, s_now + 60000));
   // One that lifts without having come down.

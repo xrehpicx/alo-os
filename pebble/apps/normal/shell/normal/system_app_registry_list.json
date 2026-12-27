@@ -42,6 +42,15 @@
       ]
     },
     {
+      "id": -214,
+      "enum": "ALO_APP",
+      "md_fn": "alo_app_get_info",
+      "color_argb8": "GColorOrangeARGB8",
+      "ifdefs": [
+        "CONFIG_SERVICE_ALO"
+      ]
+    },
+    {
       "id": -211,
       "enum": "ALO_RECORD",
       "md_fn": "alo_record_get_app_info",

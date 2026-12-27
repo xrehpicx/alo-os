@@ -11,6 +11,7 @@
 
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/malloc.h>
+#include <pbl/util/trig.h>
 
 #include <pebble/applib/graphics/fonts.h>
 #include <pebble/applib/ui/vibes.h>
@@ -204,6 +205,7 @@ void alo_ui_show_note(void *data) {
     [ALO_NOTE_UPDATE_ALO] =
         {pbl_i18n_noop("Update alo on iPhone"), RESOURCE_ID_GENERIC_WARNING_LARGE},
     [ALO_NOTE_LEFT_PHONE] = {pbl_i18n_noop("Left your phone?"), RESOURCE_ID_GENERIC_WARNING_LARGE},
+    [ALO_NOTE_STOPPED] = {pbl_i18n_noop("Stopped"), RESOURCE_ID_GENERIC_CONFIRMATION_LARGE},
   };
   static Dialog *s_dialog;
   const enum alo_note note = (enum alo_note)(uintptr_t)data;
@@ -354,14 +356,14 @@ void alo_ui_first_light(void *unused) {
   memset(line, 0, sizeof(line));
 }
 
-// Recording bar and listening dot
+// Recording border and listening dot
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-#define BAR_HEIGHT PBL_IF_ROUND_ELSE(44, 30)
-#define DOT_RADIUS 4
+#define BORDER_WIDTH 5
+#define DOT_RADIUS   4
 
 void alo_ui_recording_changed(void *unused) {
-  // Whatever is on the screen: the bar comes or goes with the next frame.
+  // Whatever is on the screen: the recording border comes or goes with the next frame.
   if (alo_is_recording()) {
     light_enable_interaction();
   }
@@ -386,24 +388,37 @@ static void prv_draw_dot(GContext *ctx) {
   graphics_fill_circle(ctx, center, DOT_RADIUS);
 }
 
+//! Tasteful red perimeter border around the display with a soft white dot nestled into the right
+//! edge so recording stays unmistakable without obscuring the watchface.
 static void prv_draw_bar(GContext *ctx) {
-  static const char s_text[] = "REC";
-  const GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
-  const int16_t text_width = 40;
-  const int16_t dot_radius = 6;
-  const int16_t content_width = (2 * dot_radius) + 6 + text_width;
-  const int16_t left = (PBL_DISPLAY_WIDTH - content_width) / 2;
-  const int16_t text_top = BAR_HEIGHT - 32;
+  const int16_t w = PBL_DISPLAY_WIDTH;
+  const int16_t h = PBL_DISPLAY_HEIGHT;
 
   graphics_context_set_antialiased(ctx, true);
   graphics_context_set_fill_color(ctx, GColorRed);
-  graphics_fill_rect(ctx, &GRect(0, 0, PBL_DISPLAY_WIDTH, BAR_HEIGHT));
+
+#if PBL_ROUND
+  graphics_fill_radial(ctx, DISPLAY_RECT, GOvalScaleModeFitCircle, BORDER_WIDTH, 0,
+                       TRIG_MAX_ANGLE);
+  // Subtle red swell along the right rim (3 o'clock) cradling a crisp white recording dot.
+  graphics_fill_circle(ctx, GPoint(w - 8, h / 2), 7);
   graphics_context_set_fill_color(ctx, GColorWhite);
-  graphics_fill_circle(ctx, GPoint(left + dot_radius, text_top + 18), dot_radius);
-  graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, s_text, font,
-                     GRect(left + (2 * dot_radius) + 6, text_top, text_width, 28),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, nullptr);
+  graphics_fill_circle(ctx, GPoint(w - 7, h / 2), 3);
+#else
+  graphics_fill_rect(ctx, &GRect(0, 0, w, BORDER_WIDTH));
+  graphics_fill_rect(ctx, &GRect(0, h - BORDER_WIDTH, w, BORDER_WIDTH));
+  graphics_fill_rect(ctx, &GRect(0, 0, BORDER_WIDTH, h));
+  graphics_fill_rect(ctx, &GRect(w - BORDER_WIDTH, 0, BORDER_WIDTH, h));
+  // Soften the four inner corners so the border wraps organically around the bezel.
+  graphics_fill_circle(ctx, GPoint(BORDER_WIDTH, BORDER_WIDTH), 2);
+  graphics_fill_circle(ctx, GPoint(w - BORDER_WIDTH - 1, BORDER_WIDTH), 2);
+  graphics_fill_circle(ctx, GPoint(BORDER_WIDTH, h - BORDER_WIDTH - 1), 2);
+  graphics_fill_circle(ctx, GPoint(w - BORDER_WIDTH - 1, h - BORDER_WIDTH - 1), 2);
+  // Subtle red swell blending into the right border cradling a crisp white dot.
+  graphics_fill_circle(ctx, GPoint(w - 6, h / 2), 6);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_circle(ctx, GPoint(w - 5, h / 2), 3);
+#endif
 }
 
 void alo_indicator_draw(GContext *ctx, enum alo_indicator which) {

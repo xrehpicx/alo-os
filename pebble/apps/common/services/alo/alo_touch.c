@@ -91,7 +91,15 @@ static void prv_gesture(void *data, void *context) {
       }
       break;
     case GestureEvent_Palm:
-      s_palm_ms = wet ? 0 : now_ms;
+      if (!wet && alo_is_recording()) {
+        // Covering the watch stops an active voice recording right away.
+        alo_record_stop(ALO_RECORD_REASON_USER);
+        (void)alo_feel(ALO_FEEL_PAUSED);
+        prv_show(ALO_NOTE_STOPPED);
+        s_palm_ms = 0;
+      } else {
+        s_palm_ms = wet ? 0 : now_ms;
+      }
       break;
     case GestureEvent_PalmRelease:
       if (!wet && alo_palm_is_meant(s_palm_ms, now_ms)) {

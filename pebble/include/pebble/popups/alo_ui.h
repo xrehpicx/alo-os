@@ -23,6 +23,7 @@ enum alo_note {
   ALO_NOTE_OPEN_ALO,
   ALO_NOTE_UPDATE_ALO,
   ALO_NOTE_LEFT_PHONE,
+  ALO_NOTE_STOPPED,
 };
 void alo_ui_show_note(void *note);
 //! With CONFIG_SERVICE_ALO_TEST_RESET only: how many were shown, times 16, plus the last one.
