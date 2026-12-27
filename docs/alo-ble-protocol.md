@@ -753,3 +753,31 @@ For an app that has version 1:
 7. Send lines with NIGHTSTAND, if there is something calm to say.
 
 Pairing, frames, nonces, counters, events, the Enso Day and section 9 did not change.
+
+## 14. Signed releases
+
+Not part of the protocol: what the app wants of a release before it puts `alo os` on a watch.
+
+A release has the four `normal_<board>_v…-alo-os-X.Y.Z….pbz` files, and:
+
+| File | What |
+| --- | --- |
+| `SHA256SUMS` | A line for each file: its SHA-256 in hex, two spaces, its name |
+| `SHA256SUMS.sig` | 64 bytes: the Ed25519 signature (RFC 8032, no prehash, no context) over the exact bytes of `SHA256SUMS`. Raw: no Base64, no line break |
+
+The app checks the signature with this public key, which is built into it, before it reads the list:
+
+```text
+8f8f188334616b3f16d8b11f3635f04cc9ddfc5d9d3d131fdc9bd238ad9a56ff
+```
+
+Without a good signature it downloads no firmware and installs none. So sign a release after its last
+file is there, and sign again if any of them changes. In a checkout of the app:
+
+```shell
+swift scripts/sign-alo-os-manifest.swift ~/projects/alo-os/dist/alo-os-0.2.0/SHA256SUMS
+```
+
+It wants every file on the list to be there and to add up. The private key is in
+`~/.alo-signing/alo-os-ed25519.key` and never in a repository. Then upload the four files,
+`SHA256SUMS` and `SHA256SUMS.sig` to the same release.
