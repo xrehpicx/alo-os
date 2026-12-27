@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "speech_end.h"
 
@@ -242,6 +243,22 @@ static void prv_audio_transfer_stopped_handler(AudioEndpointSessionId session_id
   pbl_mutex_unlock(&s_lock);
 }
 
+static void prv_send_event(VoiceEventType event_type, VoiceStatus status);
+
+static void prv_mic_taken_bg(void *data) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (s_state == SessionState_Recording) {
+    // What was said before a Privacy Lock is not transcribed either.
+    prv_cancel_session();
+    prv_send_event(VoiceEventTypeSessionResult, VoiceStatusErrorGeneric);
+  }
+  pbl_mutex_unlock(&s_lock);
+}
+
+static void prv_mic_taken(void *context) {
+  pbl_sys_work_call(prv_mic_taken_bg, nullptr);
+}
+
 static bool prv_start_recording(void) {
   PBL_LOG_DBG("prv_start_recording called");
   // Start microphone with Speex frame buffer
@@ -257,7 +274,7 @@ static bool prv_start_recording(void) {
       PBL_LOG_WRN("No end-of-speech detection: out of memory");
     }
     if (!mic_manager_acquire(MicClientVoiceDictation, &prv_audio_data_handler, nullptr,
-                             frame_buffer, frame_size_samples, nullptr, nullptr)) {
+                             frame_buffer, frame_size_samples, prv_mic_taken, nullptr)) {
       PBL_LOG_ERR("Failed to start microphone for voice session");
       return false;
     }

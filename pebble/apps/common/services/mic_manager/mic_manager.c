@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "mic_source.h"
 
@@ -9,6 +10,10 @@
 #include <pebble/core/event_loop.h>
 #include <pebble/popups/mic_banner.h>
 #include <pebble/process_management/app_manager.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo.h>
+#include <pebble/services/touch/touch_session.h>
+#endif
 #include <pebble/services/mic_manager.h>
 #include <pebble/ui/modals/modal_manager.h>
 
@@ -40,11 +45,24 @@ static bool prv_is_app(MicClient client) {
   return (client != MicClientNone) && (client != MicClientVoiceDictation);
 }
 
+//! alo draws its own recording bar, over more than an app's screen.
+static bool prv_has_banner(MicClient client) {
+  return prv_is_app(client) && (client != MicClientAlo);
+}
+
+static bool prv_is_allowed(MicClient client) {
+#ifdef CONFIG_SERVICE_ALO
+  return prv_is_app(client) ? alo_allows_recording() : alo_allows_microphone();
+#else
+  return true;
+#endif
+}
+
 // The banner is UI, so it follows the owner from Main whichever task changed it.
 static void prv_sync_banner(void *unused) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.banner_queued = false;
-  const bool show = prv_is_app(s_state.owner);
+  const bool show = prv_has_banner(s_state.owner);
   pbl_mutex_unlock(&s_lock);
   if (show) {
     mic_banner_show();
@@ -54,7 +72,7 @@ static void prv_sync_banner(void *unused) {
 }
 
 static void prv_set_owner_locked(MicClient client) {
-  if (prv_is_app(s_state.owner) || prv_is_app(client)) {
+  if (prv_has_banner(s_state.owner) || prv_has_banner(client)) {
     s_state.banner_dirty = true;
   }
   s_state.owner = client;
@@ -74,7 +92,8 @@ static void prv_unlock(void) {
 static bool prv_start_locked(MicClient client, MicDataHandlerCB handler, void *context,
                              int16_t *buffer, size_t buffer_len, MicManagerPreemptedCb on_preempted,
                              void *preempt_context) {
-  if (!mic_source_start(handler, context, buffer, buffer_len)) {
+  // Checked here, under the lock, or a start could slip past mic_manager_stop_forbidden().
+  if (!prv_is_allowed(client) || !mic_source_start(handler, context, buffer, buffer_len)) {
     PBL_LOG_WRN("Mic failed to start for client %u", client);
     return false;
   }
@@ -97,7 +116,7 @@ bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *conte
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
 
-  if (s_state.preempting || (s_state.owner == client)) {
+  if (s_state.preempting || (s_state.owner == client) || !prv_is_allowed(client)) {
     prv_unlock();
     return false;
   }
@@ -145,7 +164,7 @@ bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *conte
 }
 
 bool mic_manager_reserve(MicClient client) {
-  if (!prv_is_app(client)) {
+  if (!prv_is_app(client) || !prv_is_allowed(client)) {
     return false;
   }
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
@@ -171,6 +190,26 @@ void mic_manager_release(MicClient client) {
     PBL_LOG_DBG("Mic released by client %u", client);
   }
   prv_unlock();
+}
+
+void mic_manager_stop_forbidden(void) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const MicClient owner = s_state.owner;
+  if (owner == MicClientNone || prv_is_allowed(owner)) {
+    prv_unlock();
+    return;
+  }
+  const MicManagerPreemptedCb preempted_cb = s_state.on_preempted;
+  void *preempted_ctx = s_state.preempt_context;
+  PBL_LOG_DBG("Mic taken from client %u", owner);
+  mic_source_stop();
+  prv_set_owner_locked(MicClientNone);
+  s_state.on_preempted = nullptr;
+  s_state.preempt_context = nullptr;
+  prv_unlock();
+  if (preempted_cb) {
+    preempted_cb(preempted_ctx);
+  }
 }
 
 void mic_manager_set_dictation_active(bool active) {
@@ -199,7 +238,14 @@ MicManagerAppCheck mic_manager_check_app(PebbleTask task) {
     return MicManagerAppNotForeground;
   }
   if (app_manager_is_watchface_running()) {
+#ifdef CONFIG_SERVICE_ALO
+    // A watchface is always there: it must not listen while nobody pays attention to it.
+    if (!alo_watchface_mic_is_enabled() || !touch_session_is_engaged()) {
+      return MicManagerAppWatchface;
+    }
+#else
     return MicManagerAppWatchface;
+#endif
   }
   if (modal_manager_get_enabled() && !(modal_manager_get_properties() & ModalProperty_Unfocused)) {
     return MicManagerAppNotForeground;

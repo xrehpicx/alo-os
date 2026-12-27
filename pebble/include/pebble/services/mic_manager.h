@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -14,7 +15,8 @@
 //! Dictation (the system voice UI) has priority over app capture: acquiring for dictation while an
 //! app owns the mic preempts the app, which is told through its preempted callback before the mic
 //! is restarted. An app cannot acquire the mic while dictation owns it. The OS mic banner is shown
-//! while an app client owns the running mic.
+//! while an app client owns the running mic. Nobody can while a Privacy Lock is on, nor an app in
+//! Ghost Mode.
 
 //! Sample rate of the frames clients receive, in Hz.
 #define MIC_MANAGER_SAMPLE_RATE 16000
@@ -33,6 +35,7 @@ typedef enum MicClient {
   MicClientVoiceDictation,
   MicClientAppStream,
   MicClientAppCapture,
+  MicClientAlo, //!< alo recordings, which have a recording bar of their own
 } MicClient;
 
 typedef enum MicManagerAppCheck {
@@ -41,7 +44,8 @@ typedef enum MicManagerAppCheck {
   MicManagerAppWatchface,
 } MicManagerAppCheck;
 
-//! Whether `task` is a foreground app in focus, the only kind that may use the mic.
+//! Whether `task` is a foreground app in focus, the only kind that may use the mic. A watchface may
+//! too once the wearer turned that on, but only right after they did something on the watch.
 MicManagerAppCheck mic_manager_check_app(PebbleTask task);
 
 //! Called (without the manager lock held) when the client's mic is taken away. The client must
@@ -65,6 +69,10 @@ bool mic_manager_reserve(MicClient client);
 
 //! Stops the microphone if the client owns it and drops its reservation. No-op otherwise.
 void mic_manager_release(MicClient client);
+
+//! Takes the mic away from its owner if a Privacy Lock or Ghost Mode that just started forbids it.
+//! Not callable with a lock held that a client's callbacks take.
+void mic_manager_stop_forbidden(void);
 
 //! Set for a whole dictation session, from before it takes the audio endpoint until it ends. Apps
 //! can neither reserve nor acquire the mic meanwhile.
