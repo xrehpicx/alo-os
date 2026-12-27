@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/kernel/delay.h>
 #include <pbl/kernel/thread.h>
@@ -114,6 +115,37 @@ static void prv_draw_logo(const struct pbl_display_buffer *fb) {
   }
 }
 
+#ifdef CONFIG_SERVICE_ALO
+// "alo os" at the bottom, under the Pebble logo: 5 by 7 dots a letter, each dot 2 by 2
+static void prv_draw_alo_mark(const struct pbl_display_buffer *fb) {
+  static const uint8_t letters[][7] = {
+    {0x00, 0x00, 0x0E, 0x10, 0x1E, 0x11, 0x1E}, // a
+    {0x06, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}, // l
+    {0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E}, // o
+    {0},
+    {0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E}, // o
+    {0x00, 0x00, 0x1E, 0x01, 0x0E, 0x10, 0x0F}, // s
+  };
+  const struct pbl_display_props *props = pbl_display_get_props(DISPLAY);
+  const int16_t dot = 2;
+  const int16_t advance = 6 * dot;
+  const int16_t x0 =
+      (props->width - ((int16_t)(sizeof(letters) / sizeof(letters[0])) * advance)) / 2;
+  const int16_t y0 = props->height - 40;
+
+  for (size_t i = 0U; i < sizeof(letters) / sizeof(letters[0]); i++) {
+    for (int16_t row = 0; row < 7; row++) {
+      for (int16_t col = 0; col < 5; col++) {
+        if ((letters[i][row] & (1U << col)) != 0U) {
+          prv_draw_filled_rect(fb, x0 + ((int16_t)i * advance) + (col * dot), y0 + (row * dot), dot,
+                               dot, SPLASH_COLOR_BLACK);
+        }
+      }
+    }
+  }
+}
+#endif
+
 // Draw progress bar with animated indicator
 static void prv_draw_progress_bar(const struct pbl_display_buffer *fb, int16_t center_x,
                                   int16_t center_y, uint16_t frame) {
@@ -163,6 +195,9 @@ static void prv_boot_splash_task(void *param) {
   while (s_boot_splash_running) {
     prv_clear(fb);
     prv_draw_logo(fb);
+#ifdef CONFIG_SERVICE_ALO
+    prv_draw_alo_mark(fb);
+#endif
     prv_draw_progress_bar(fb, progress_cx, progress_cy, frame);
     prv_show(fb);
 
@@ -226,6 +261,9 @@ void boot_splash_stop(void) {
     if (fb.data != nullptr) {
       prv_clear(&fb);
       prv_draw_logo(&fb);
+#ifdef CONFIG_SERVICE_ALO
+      prv_draw_alo_mark(&fb);
+#endif
       prv_show(&fb);
       pbl_free(fb.data);
     }
