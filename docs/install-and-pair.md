@@ -61,7 +61,8 @@ which one you have.
 5. Tap **Sideload FW** and choose the file.
 
 The screen counts up to 100%. Keep the phone near the watch: it takes a few minutes, and the watch
-restarts by itself. You see the Pebble logo with a small **alo os** under it, and then your watchface.
+restarts by itself. You see the PebbleOS logo with a small **alo os** under it, and then the menu, as
+after any restart. Press **Back** for your watchface.
 To check, open **Settings → System → Information** on the watch: there is a line **alo os** with the
 version, the board and the slot.
 
@@ -88,8 +89,8 @@ the Pebble app. Recovery is a small system of its own. `alo os` never touches it
 
 ## 3. Connect alo
 
-Right after installing, the watch says once: **Open alo on iPhone to connect**. The watchface is
-ready, and there is nothing to do on the watch.
+Right after installing, the watch says once, for a few seconds: **Open alo on iPhone to connect**.
+There is nothing to do on the watch.
 
 1. On the iPhone, open `alo` → **Settings → Watch → Connect**. It finds the watch by itself.
 2. The iPhone and the watch show the same six digits.
