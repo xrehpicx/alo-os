@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/kernel/fatal.h>
 #include <pbl/wire/wire.h>
@@ -13,16 +14,13 @@
 #include <pebble/syscalls.h>
 
 //! @return the per-task touch service state, or NULL if the current task is
-//! not permitted to use the touch service (e.g. background workers, or
-//! watchfaces). Callers must no-op when this returns NULL.
+//! not permitted to use the touch service (e.g. background workers). Callers
+//! must no-op when this returns NULL.
 static TouchServiceState *prv_get_state(void) {
   PebbleTask task = pebble_task_get_current();
   switch (task) {
     case PebbleTask_App:
-      // Touch is reserved for watchapps; watchfaces must not consume it.
-      if (sys_app_is_watchface()) {
-        return nullptr;
-      }
+      // Watchfaces too: the kernel only hands them the gestures of an armed session.
       return app_state_get_touch_service_state();
     case PebbleTask_Main:
       return system_applib_get_touch_service_state();
@@ -101,8 +99,8 @@ void touch_service_unsubscribe(void) {
 }
 
 bool touch_service_is_enabled(void) {
-  // A task that never receives touch (a watchface or a background worker) is
-  // told so, rather than seeing the system-wide state it has no part in.
+  // A task that never receives touch (a background worker) is told so, rather
+  // than seeing the system-wide state it has no part in.
   if (!prv_get_state()) {
     return false;
   }

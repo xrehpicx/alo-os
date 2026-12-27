@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <stdint.h>
 
@@ -250,15 +251,18 @@ PBL_TEST(touch_service, is_enabled_follows_system_in_watchapp) {
   pbl_test_assert(!touch_service_is_enabled());
 }
 
-// A watchface never receives touch, so it is told touch is off even when it is
-// on system-wide.
-PBL_TEST(touch_service, is_enabled_false_in_watchface) {
+// A watchface subscribes as a watchapp does. What it gets is decided by the event loop, out of its
+// reach: see test_event_loop.
+PBL_TEST(touch_service, watchface_subscribes) {
   s_is_watchface = true;
-  pbl_test_assert(!touch_service_is_enabled());
-
-  // And it indeed gets nothing.
+  pbl_test_assert(touch_service_is_enabled());
   touch_service_subscribe(prv_raw_handler, &s_raw_marker);
-  pbl_test_assert_eq(s_subscribe_count, 0);
+  pbl_test_assert_eq(s_subscribe_count, 1);
+  prv_deliver_touch(TouchEvent_Touchdown, 1, 2);
+  pbl_test_assert_eq(s_raw_rec.calls, 1);
+
+  s_touch_enabled = false;
+  pbl_test_assert(!touch_service_is_enabled());
 }
 
 // A background worker never receives touch either.

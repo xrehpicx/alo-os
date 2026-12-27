@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/compiler.h>
@@ -199,7 +200,8 @@ static bool prv_app_touch_nav_top_tap_requires_action_bar(void *ctx) {
 
 static bool prv_app_touch_nav_top_bridge_disabled(void *ctx) {
   Window *top = app_window_stack_get_top_window();
-  const bool window_opt_out = top && top->touch_bridge_disabled;
+  // Buttons on a watchface belong to the system (launcher, timeline): touches never stand for them.
+  const bool window_opt_out = (top && top->touch_bridge_disabled) || sys_app_is_watchface();
   // The raw slot reflects only a genuine app raw subscription (touch_service_subscribe): the app
   // twin installs into the separate system slot, and the backlight / nav system-hold live in the
   // touch service layer, not this slot. So a set raw_handler means the app owns touch and must not
@@ -242,7 +244,6 @@ static bool prv_app_twin_master_enabled(void *ctx) {
 }
 
 static void prv_app_twin_install_handler(void *ctx) {
-  // touch_service_set_system_handler also no-ops for watchfaces, so they never receive emulation.
   touch_service_set_system_handler(touch_nav_dispatch, &s_app_state_ptr->touch_nav_state);
   // Mark the app twin live so the dispatch gate and touch-driven backlight treat this app as
   // navigating even when system nav (the Touch Navigation sub-pref) is off.
@@ -277,8 +278,10 @@ PBL_NOINLINE void app_state_init(void) {
   // Third-party app-DB apps (positive id) and unresolved/INSTALL_ID_INVALID (0) are inert by
   // default and must opt in via app_touch_navigation_enable(), so the unsafe direction (unknown ->
   // on) cannot happen.
+  // So are watchfaces, the built-in ones too: one that wants recognizers opts in.
   s_app_state_ptr->touch_nav_participating =
-      app_install_id_from_system(app_manager_get_current_app_id());
+      app_install_id_from_system(app_manager_get_current_app_id()) &&
+      !app_manager_is_watchface_running();
   s_app_state_ptr->touch_nav_opted_in = false;
 #endif
 
@@ -323,7 +326,7 @@ PBL_NOINLINE void app_state_init(void) {
 
 #ifdef CONFIG_TOUCH
   // Route this app's touch events through the nav bridge when the master pref is on. No-op for
-  // watchfaces (touch_service_set_system_handler declines them).
+  // watchfaces, which do not participate by default.
   app_touch_nav_subscribe();
 #endif
 

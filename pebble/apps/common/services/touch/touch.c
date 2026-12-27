@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/analytics/analytics.h>
 #include <pbl/drivers/input/touch.h>
@@ -15,6 +16,7 @@
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/core/task_domains.h>
 #include <pebble/graphics/ui/touch_event.h>
+#include <pebble/process_management/app_manager.h>
 #include <pebble/services/touch/touch.h>
 #include <pebble/services/touch/touch_session.h>
 #include <pebble/syscalls.h>
@@ -89,7 +91,11 @@ static void prv_touch_subscribers_changed(const struct pbl_wire_domain *domain, 
   const PebbleTask task = pebble_task_for_wire_domain(domain);
   pbl_mutex_lock(&s_touch_mutex, PBL_FOREVER);
   if (subscribed) {
-    s_subscriber_tasks |= (uint8_t)(1u << task);
+    // A watchface runs all day: it gets what the sensor already produces for touch wake and
+    // navigation, on by default, but never keeps it powered by itself.
+    if (task != PebbleTask_App || !app_manager_is_watchface_running()) {
+      s_subscriber_tasks |= (uint8_t)(1u << task);
+    }
   } else {
     s_subscriber_tasks &= (uint8_t)~(1u << task);
     // An app whose touch subscription disappears (task exit, or both slots emptied) cannot have

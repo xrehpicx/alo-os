@@ -1,11 +1,19 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
+#include <pbl/kernel/irq.h>
 #include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
 
 #include <pebble/process_management/app_manager.h>
 #include <pebble/services/light.h>
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
+#include <pebble/services/notifications/do_not_disturb.h>
+#endif
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo.h>
+#endif
 #include <pebble/services/touch/touch_session.h>
 #include <pebble/shell/prefs.h>
 #include <pebble/ui/modals/modal_manager.h>
@@ -21,14 +29,21 @@ static uint64_t prv_timeout_ticks(void) {
 
 static uint64_t s_armed_until;
 
+// Read from other tasks by touch_session_is_engaged(), in two halves on a 32-bit core.
+static void prv_set_armed_until(uint64_t ticks) {
+  pbl_irq_lock();
+  s_armed_until = ticks;
+  pbl_irq_unlock();
+}
+
 void touch_session_arm(TouchSessionArmSource source) {
-  s_armed_until = pbl_uptime_ticks() + prv_timeout_ticks();
+  prv_set_armed_until(pbl_uptime_ticks() + prv_timeout_ticks());
   PBL_LOG_DBG("Touch session armed (source %d)", (int)source);
 }
 
 void touch_session_extend(void) {
   if (touch_session_is_active()) {
-    s_armed_until = pbl_uptime_ticks() + prv_timeout_ticks();
+    prv_set_armed_until(pbl_uptime_ticks() + prv_timeout_ticks());
   }
 }
 
@@ -58,6 +73,27 @@ bool touch_session_is_active(void) {
 #endif
 }
 
+bool touch_session_is_engaged(void) {
+  pbl_irq_lock();
+  const uint64_t armed_until = s_armed_until;
+  pbl_irq_unlock();
+  return pbl_uptime_ticks() < armed_until;
+}
+
+bool touch_session_allows_watchface(void) {
+#ifdef CONFIG_SERVICE_ALO
+  if (alo_is_locked()) {
+    return false;
+  }
+#endif
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
+  if (do_not_disturb_is_active()) {
+    return touch_session_is_engaged();
+  }
+#endif
+  return touch_session_is_active();
+}
+
 void touch_session_reset(void) {
-  s_armed_until = 0;
+  prv_set_armed_until(0);
 }

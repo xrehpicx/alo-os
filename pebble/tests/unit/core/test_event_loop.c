@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "fake_pebble_tasks.h"
 
@@ -63,6 +64,7 @@ FAKE_VOID_FUNC(light_enable, bool);
 // Touch
 FAKE_VOID_FUNC(touch_session_arm, TouchSessionArmSource);
 FAKE_VALUE_FUNC(bool, touch_session_is_active);
+FAKE_VALUE_FUNC(bool, touch_session_allows_watchface);
 FAKE_VOID_FUNC(touch_session_extend);
 FAKE_VOID_FUNC(touch_session_reset);
 FAKE_VALUE_FUNC(bool, touch_nav_enabled);
@@ -138,6 +140,7 @@ FAKE_VOID_FUNC(modal_manager_event_loop_upkeep);
   FAKE(light_enable)                                      \
   FAKE(touch_session_arm)                                 \
   FAKE(touch_session_is_active)                           \
+  FAKE(touch_session_allows_watchface)                    \
   FAKE(touch_session_extend)                              \
   FAKE(touch_session_reset)                               \
   FAKE(touch_nav_enabled)                                 \
@@ -707,6 +710,7 @@ PBL_TEST(event_loop, touch_armed_drives_light) {
   prv_run_calls(nullptr, 0);
   touch_wake_gate_stamp_fake.custom_fake = prv_capture_stamp;
   touch_session_is_active_fake.return_val = true;
+  touch_session_allows_watchface_fake.return_val = true;
   touch_nav_enabled_fake.return_val = true;
   app_manager_is_watchface_running_fake.return_val = true;
 
@@ -722,6 +726,50 @@ PBL_TEST(event_loop, touch_armed_drives_light) {
   pbl_test_assert_eq(s_stamped.x, 15);
   pbl_test_assert_eq(s_stamped.y, 25);
   pbl_test_assert_eq(s_delivered.x, 15);
+  pbl_test_assert(!s_delivered_app_masked);
+}
+
+// Stamps as touch.c does: the latch of the Touchdown goes with the whole gesture.
+static void prv_stamp_latched(TouchEvent *touch, TouchWakeGateResult gate) {
+  static bool s_latch;
+
+  if (touch->type == TouchEvent_Touchdown) {
+    s_latch = gate.latch;
+  }
+  touch->non_navigational = s_latch;
+}
+
+PBL_TEST(event_loop, touch_watchface_gets_whole_gestures) {
+  prv_run_calls(nullptr, 0);
+  touch_wake_gate_stamp_fake.custom_fake = prv_stamp_latched;
+  app_manager_is_watchface_running_fake.return_val = true;
+
+  // Contact with the idle watchface never arrives, not even if the screen wakes meanwhile.
+  prv_touch(TouchEvent_Touchdown, 1, 1);
+  pbl_test_assert(s_delivered_app_masked);
+  touch_session_is_active_fake.return_val = true;
+  touch_session_allows_watchface_fake.return_val = true;
+  prv_touch(TouchEvent_PositionUpdate, 2, 2);
+  pbl_test_assert(s_delivered_app_masked);
+  prv_touch(TouchEvent_Liftoff, 2, 2);
+  pbl_test_assert(s_delivered_app_masked);
+
+  // The next one does, to its end.
+  prv_touch(TouchEvent_Touchdown, 1, 1);
+  pbl_test_assert(!s_delivered_app_masked);
+  touch_session_is_active_fake.return_val = false;
+  touch_session_allows_watchface_fake.return_val = false;
+  prv_touch(TouchEvent_Liftoff, 1, 1);
+  pbl_test_assert(!s_delivered_app_masked);
+
+  // Quiet Time or a Privacy Lock may keep it from the watchface though the session is active.
+  touch_session_is_active_fake.return_val = true;
+  prv_touch(TouchEvent_Touchdown, 1, 1);
+  pbl_test_assert(s_delivered_app_masked);
+
+  // None of this is for watchapps.
+  app_manager_is_watchface_running_fake.return_val = false;
+  prv_touch(TouchEvent_Touchdown, 1, 1);
   pbl_test_assert(!s_delivered_app_masked);
 }
 

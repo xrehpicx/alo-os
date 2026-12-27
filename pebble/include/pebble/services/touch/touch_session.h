@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -16,7 +17,7 @@
  * anything other than touch counts as active. Only contact that moved or formed a gesture
  * extends the session.
  *
- * All functions run on Main; the module has no locking.
+ * All functions run on Main unless they say otherwise; the module has no locking.
  * @{
  */
 
@@ -52,6 +53,25 @@ void touch_session_extend(void);
  * firmware.
  */
 bool touch_session_is_active(void);
+
+/**
+ * @brief Check whether a watchface may see touches.
+ *
+ * Stricter than touch_session_is_active() while Quiet Time is on: a backlight lit by something
+ * other than the user, e.g. a notification at night, then does not count, only the wake gesture, a
+ * button press or injected input do. Never while a Privacy Lock is on.
+ *
+ * @return true if a gesture that starts now may be delivered to the running watchface.
+ */
+bool touch_session_allows_watchface(void);
+
+/**
+ * @brief Check whether the user did something deliberate lately.
+ *
+ * The wake gesture, a button press or injected input, within the backlight timeout. Unlike the
+ * others, callable from any task.
+ */
+bool touch_session_is_engaged(void);
 
 /**
  * @brief Expire the session deadline immediately.

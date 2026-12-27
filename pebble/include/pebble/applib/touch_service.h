@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -11,6 +12,11 @@
 typedef void (*TouchServiceHandler)(const TouchEvent *event, void *context);
 
 //! Subscribe to touch events. The touch sensor is enabled while subscribed.
+//!
+//! Watchfaces only get gestures that start on a screen the wearer woke, with a button, a shake or
+//! the wake gesture, so that a sleeve or a pocket does nothing. They get each gesture whole or not
+//! at all, none while another window or a Privacy Lock is on, and do not keep the touch sensor
+//! enabled by themselves: they hear nothing while touch wake and touch navigation are both off.
 //! @param handler Callback invoked for each touch event
 //! @param context User context passed to the callback
 void touch_service_subscribe(TouchServiceHandler handler, void *context);
@@ -20,8 +26,8 @@ void touch_service_unsubscribe(void);
 
 //! @return true if touch input is currently being delivered to the calling app.
 //! Returns false on platforms without a touchscreen, when touch has been
-//! disabled system-wide, and in watchfaces and background workers, which never
-//! receive touch. Apps can poll this (for example on window appear) to avoid
+//! disabled system-wide, and in background workers, which never receive touch.
+//! Apps can poll this (for example on window appear) to avoid
 //! looking broken when touch is unavailable.
 bool touch_service_is_enabled(void);
 

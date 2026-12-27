@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -142,6 +143,8 @@ static bool s_force_quit_was_cancelled = false;
 #ifdef CONFIG_TOUCH
 //! Whether the current contact moved or formed a gesture.
 static bool s_touch_contact_engaged;
+//! Whether the current contact is kept from a watchface, decided at its Touchdown.
+static bool s_touch_watchface_masked = true;
 
 static void prv_map_touch_to_app_framebuffer(TouchEvent *touch) {
   GSize app_size;
@@ -222,6 +225,7 @@ static void prv_touch_raw(void *data, void *context) {
       light_touch_down();
     }
     gate = (TouchWakeGateResult){.latch = !armed};
+    s_touch_watchface_masked = !touch_session_allows_watchface();
     if (!armed) {
       PBL_ANALYTICS_ADD(touch_gated_touchdown_count, 1);
     }
@@ -242,13 +246,17 @@ static void prv_touch_raw(void *data, void *context) {
     }
     app_idle_timeout_touch_up();
   }
+  // Stamp on every event so the whole gesture carries the Touchdown latch.
+  touch_wake_gate_stamp(&touch, gate);
   // Keep the touch from the app while the compositor animates or a modal is focused. Otherwise a
   // gesture over a focused modal reaches both the kernel (modal) twin and the app twin
   // underneath, firing two actions for one gesture; masking the app leaves the modal twin as the
   // sole handler (mirrors the button path).
-  const bool app_masked = compositor_is_animating() || is_modal_focused;
-  // Stamp on every event so the whole gesture carries the Touchdown latch.
-  touch_wake_gate_stamp(&touch, gate);
+  // A watchface only gets whole gestures that started while the user was engaged, so a sleeve or
+  // a pocket never reaches it.
+  const bool app_masked =
+      compositor_is_animating() || is_modal_focused ||
+      (app_manager_is_watchface_running() && (s_touch_watchface_masked || touch.non_navigational));
   if (!is_modal_focused && !app_manager_is_watchface_running()) {
     prv_map_touch_to_app_framebuffer(&touch);
   }

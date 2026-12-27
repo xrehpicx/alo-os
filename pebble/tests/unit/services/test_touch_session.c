@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/kernel/time.h>
 
@@ -41,6 +42,11 @@ uint32_t backlight_get_timeout_ms(void) {
   return s_backlight_timeout_ms;
 }
 
+static bool s_quiet_time;
+bool do_not_disturb_is_active(void) {
+  return s_quiet_time;
+}
+
 #define MS_TO_TICKS(ms) (((ms) * (uint64_t)PBL_TICK_HZ) / 1000)
 #define TIMEOUT_TICKS   MS_TO_TICKS(s_backlight_timeout_ms)
 
@@ -54,6 +60,7 @@ PBL_TEST_SETUP(touch_session) {
   s_light_on = false;
   s_light_lit_by_touch = false;
   s_backlight_timeout_ms = 3000;
+  s_quiet_time = false;
   touch_session_reset();
 }
 
@@ -183,4 +190,21 @@ PBL_TEST(touch_session, reset_leaves_overrides) {
   // Environmental overrides are not the deadline's business.
   s_watchface_running = false;
   pbl_test_assert(touch_session_is_active());
+}
+
+PBL_TEST(touch_session, watchface_needs_an_engaged_wearer_in_quiet_time) {
+  pbl_test_assert(!touch_session_allows_watchface());
+  touch_session_arm(TouchSessionArmSource_Button);
+  pbl_test_assert(touch_session_allows_watchface());
+  pbl_test_assert(touch_session_is_engaged());
+  touch_session_reset();
+
+  // A light that came on by itself is enough by day, not at night.
+  s_light_on = true;
+  pbl_test_assert(touch_session_allows_watchface());
+  pbl_test_assert(!touch_session_is_engaged());
+  s_quiet_time = true;
+  pbl_test_assert(!touch_session_allows_watchface());
+  touch_session_arm(TouchSessionArmSource_WakeGesture);
+  pbl_test_assert(touch_session_allows_watchface());
 }

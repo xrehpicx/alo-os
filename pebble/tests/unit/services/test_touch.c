@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -95,6 +96,11 @@ void main_work_call(pbl_work_call_fn_t callback, void *data) {
   callback(data);
 }
 
+static bool s_watchface_running;
+bool app_manager_is_watchface_running(void) {
+  return s_watchface_running;
+}
+
 static int s_touch_sensor_enable_count;
 static int s_touch_sensor_disable_count;
 static bool s_touch_sensor_enabled;
@@ -124,6 +130,7 @@ PBL_TEST_SETUP(touch) {
   prv_reset_event_count();
   s_last_touch = (TouchEvent){};
   s_last_gesture = (GestureEvent){};
+  s_watchface_running = false;
   s_touch_sensor_enable_count = 0;
   s_touch_sensor_disable_count = 0;
   s_touch_sensor_enabled = false;
@@ -663,4 +670,24 @@ PBL_TEST(touch, event_abi_unchanged) {
   pbl_test_assert_eq(offsetof(TouchEvent, x), 2);
   pbl_test_assert_eq(offsetof(TouchEvent, y), 4);
   pbl_test_assert(sizeof(TouchEvent) <= 9);
+}
+
+// A watchface is there all day: subscribed alone, it does not power the touchscreen.
+PBL_TEST(touch, watchface_does_not_power_the_sensor) {
+  s_watchface_running = true;
+  prv_subscribe(PebbleTask_App);
+  pbl_test_assert(!s_touch_sensor_enabled);
+
+  // Touch wake does, and the watchface may then listen in.
+  touch_set_backlight_enabled(true);
+  pbl_test_assert(s_touch_sensor_enabled);
+  touch_set_backlight_enabled(false);
+  pbl_test_assert(!s_touch_sensor_enabled);
+  prv_unsubscribe(PebbleTask_App);
+
+  s_watchface_running = false;
+  prv_subscribe(PebbleTask_App);
+  pbl_test_assert(s_touch_sensor_enabled);
+  prv_unsubscribe(PebbleTask_App);
+  pbl_test_assert(!s_touch_sensor_enabled);
 }
