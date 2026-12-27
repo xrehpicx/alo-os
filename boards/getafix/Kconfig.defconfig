@@ -17,3 +17,19 @@ config FLASH_SPI_NOR_GD25Q256E
     default y
 
 endif
+
+if HAPTICS
+
+# alo os: a tick of 3 cycles of the 240 Hz of the LRA, a click of 6 and a thud of
+# 12. Its device tree allows no overdrive, so only their length tells them apart.
+# Computed, not tuned on a device yet.
+config HAPTICS_TICK_US
+    default 12500
+
+config HAPTICS_CLICK_US
+    default 25000
+
+config HAPTICS_THUD_US
+    default 50000
+
+endif
