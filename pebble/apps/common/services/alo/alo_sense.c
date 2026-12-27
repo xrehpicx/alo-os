@@ -67,16 +67,16 @@ static struct {
 // What Main reads. It never takes s_lock, which is held while calls are posted to it.
 static atomic_bool s_typing;
 static atomic_bool s_worn;
+#ifdef CONFIG_SERVICE_ALO_TEST_RESET
 static atomic_uint s_lux;
 static atomic_uint s_walk_light;     //!< The brightest of the walk, as alo_ink_light() has it.
 static atomic_uint s_walk_light_was; //!< When it began.
+#endif
 
 // Asked for twice, they run once, and never wait for room in the queue.
 static void prv_update(struct pbl_work *work);
-static void prv_follow_closely(struct pbl_work *work);
 static void prv_charger_changed(struct pbl_work *work);
 static PBL_WORK_DEFINE(s_update_work, prv_update);
-static PBL_WORK_DEFINE(s_follow_work, prv_follow_closely);
 static PBL_WORK_DEFINE(s_charger_work, prv_charger_changed);
 
 static bool prv_is_evening(void) {
@@ -84,8 +84,9 @@ static bool prv_is_evening(void) {
   return hour >= EVENING_HOUR || hour < MORNING_HOUR;
 }
 
+#ifdef CONFIG_SERVICE_ALO_TEST_RESET
 // -------------------------------------------------------------------------------------------------
-// What follows
+// Test-only motion replay helpers (never subscribes to hardware accel in release builds)
 
 static void prv_tell_presence(void) {
   const struct alo_presence presence = {
@@ -263,127 +264,43 @@ static void prv_feed(const AccelRawData *samples, uint32_t count, uint64_t first
     main_work_call(alo_ui_show_note, (void *)(uintptr_t)ALO_NOTE_LEFT_PHONE);
   }
 }
-
-static void prv_set_batch(bool fast) {
-  if (s_sense.accel == nullptr || s_sense.fast == fast) {
-    return;
-  }
-  uint64_t timestamp_ms;
-  uint32_t generation;
-
-  // What is in the buffer already would be lost with the change.
-  const uint32_t count = accel_manager_get_num_samples(s_sense.accel, &timestamp_ms, &generation);
-  s_sense.fast = fast;
-  if (count > 0 && !s_sense.played) {
-    prv_feed(s_sense.samples, PBL_MIN(count, SLOW_BATCH), timestamp_ms);
-  }
-  (void)accel_manager_set_sample_buffer(
-      s_sense.accel, s_sense.samples,
-      fast ? FAST_BATCH : PBL_MIN(SLOW_BATCH, accel_manager_get_max_samples_per_update()));
-}
-
-static void prv_samples_ready(void *context) {
-  bool more = true;
-
-  pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  while (more && s_sense.accel != nullptr) {
-    uint64_t timestamp_ms;
-    uint32_t generation;
-    const uint32_t count = accel_manager_get_num_samples(s_sense.accel, &timestamp_ms, &generation);
-    if (count > 0 && !s_sense.played) {
-      prv_feed(s_sense.samples, PBL_MIN(count, SLOW_BATCH), timestamp_ms);
-    }
-    (void)accel_manager_consume_samples(s_sense.accel, count, generation, &more);
-  }
-  if (s_sense.fast && pbl_uptime_ms() >= s_sense.fast_until_ms && !alo_is_recording()) {
-    prv_set_batch(false);
-  }
-  pbl_mutex_unlock(&s_lock);
-}
-
-static void prv_follow_closely(struct pbl_work *work) {
-  pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  if (alo_motion_is_worn(&s_sense.motion) || s_sense.motion.body == ALO_BODY_UNKNOWN) {
-    s_sense.fast_until_ms = pbl_uptime_ms() + FAST_MS;
-    prv_set_batch(true);
-  }
-  pbl_mutex_unlock(&s_lock);
-}
-
-static void prv_shake(void *data, void *context) {
-  if (alo_raise_is_enabled() && alo_allows_recording() && alo_is_connected()) {
-    (void)pbl_work_submit(&pbl_sys_workq, &s_follow_work);
-  }
-}
+#endif // CONFIG_SERVICE_ALO_TEST_RESET
 
 void alo_sense_recording_changed(void) {
   alo_sense_update();
-  (void)pbl_work_submit(&pbl_sys_workq, &s_follow_work);
 }
 
-static void prv_knock(void *data, void *context) {
-  if (atomic_load(&s_worn)) {
-    alo__gesture_mark(ALO_SOURCE_KNOCK);
-  }
-}
+//! Thin input-client presence for alo os: tracks charger state without subscribing to the
+//! accelerometer or altering IMU wake/shake configuration, so stock PebbleOS flick-to-wake and
+//! battery life stay untouched.
 
-// -------------------------------------------------------------------------------------------------
-// On and off
-
-//! On Main, whose domain the subscribers are in.
-static void prv_subscribe(void *data) {
-  static struct pbl_wire_subscriber s_shake = {.chan = &accel_shake_chan, .fn = prv_shake};
-  static struct pbl_wire_subscriber s_knock = {.chan = &accel_double_tap_chan, .fn = prv_knock};
-  static bool s_shake_on;
-  static bool s_knock_on;
-  const bool paired = (data != nullptr);
-  const bool shake = paired && alo_raise_is_enabled();
-  // Only for as long as there is something to mark, as detecting them has a price.
-  const bool knock = paired && alo_captures();
-
-  if (shake != s_shake_on) {
-    s_shake_on = shake;
-    if (shake) {
-      pbl_wire_subscribe(&s_shake);
-    } else {
-      pbl_wire_unsubscribe(&s_shake);
-    }
-  }
-  if (knock != s_knock_on) {
-    s_knock_on = knock;
-    if (knock) {
-      pbl_wire_subscribe(&s_knock);
-    } else {
-      pbl_wire_unsubscribe(&s_knock);
-    }
-  }
+static void prv_tell_input_presence(bool paired) {
+  const bool charging = battery_is_usb_connected();
+  const struct alo_presence presence = {
+    .body = charging ? ALO_BODY_ON_CHARGER : (paired ? ALO_BODY_STILL : ALO_BODY_UNKNOWN),
+    .worn = paired && !charging,
+    .asleep = false,
+    .charging = charging,
+  };
+  atomic_store(&s_worn, presence.worn);
+  alo__set_presence(&presence);
 }
 
 static void prv_update(struct pbl_work *work) {
   const bool wanted = alo_is_paired();
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  if (wanted && s_sense.accel == nullptr) {
-    alo_motion_init(&s_sense.motion);
-    (void)alo_motion_set_charging(&s_sense.motion, battery_is_usb_connected());
-    s_sense.samples_to_minute = 60 * ALO_MOTION_HZ;
-    s_sense.was_evening = prv_is_evening();
-    s_sense.fast = false;
-    s_sense.accel = accel_manager_data_subscribe(ACCEL_SAMPLING_25HZ, prv_samples_ready, nullptr,
-                                                 PebbleTask_SysWorkq);
-    (void)accel_manager_set_sample_buffer(
-        s_sense.accel, s_sense.samples,
-        PBL_MIN(SLOW_BATCH, accel_manager_get_max_samples_per_update()));
+  atomic_store(&s_typing, false);
+#ifdef CONFIG_SERVICE_ALO_TEST_RESET
+  if (s_sense.played) {
     prv_tell_presence();
-  } else if (!wanted && s_sense.accel != nullptr) {
-    (void)accel_manager_data_unsubscribe(s_sense.accel);
-    s_sense.accel = nullptr;
-    alo_motion_init(&s_sense.motion);
-    atomic_store(&s_typing, false);
-    prv_tell_presence();
+  } else {
+    prv_tell_input_presence(wanted);
   }
+#else
+  prv_tell_input_presence(wanted);
+#endif
   pbl_mutex_unlock(&s_lock);
-  main_work_call(prv_subscribe, (void *)(uintptr_t)wanted);
 }
 
 void alo_sense_update(void) {
@@ -394,8 +311,6 @@ static void prv_link(void *data) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (data == nullptr) {
     alo_left_phone_found(&s_sense.left_phone);
-  } else if (alo_motion_is_worn(&s_sense.motion)) {
-    alo_left_phone_lost(&s_sense.left_phone, pbl_uptime_ms());
   }
   pbl_mutex_unlock(&s_lock);
 }
@@ -411,8 +326,16 @@ void alo_sense_link(bool connected, bool left_behind) {
 
 static void prv_charger_changed(struct pbl_work *work) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  const uint32_t events = alo_motion_set_charging(&s_sense.motion, battery_is_usb_connected());
-  prv_handle(events);
+#ifdef CONFIG_SERVICE_ALO_TEST_RESET
+  if (s_sense.played) {
+    const uint32_t events = alo_motion_set_charging(&s_sense.motion, battery_is_usb_connected());
+    prv_handle(events);
+  } else {
+    prv_tell_input_presence(alo_is_paired());
+  }
+#else
+  prv_tell_input_presence(alo_is_paired());
+#endif
   pbl_mutex_unlock(&s_lock);
 }
 

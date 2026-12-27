@@ -637,7 +637,7 @@ static enum alo_error prv_record_start(enum alo_event_source source) {
 
 enum alo_error alo_record_start(enum alo_event_source source) {
 #ifdef CONFIG_TOUCH
-  if (!touch_session_is_engaged()) {
+  if (source == ALO_SOURCE_TOUCH && !touch_session_is_engaged()) {
     return ALO_ERR_NOT_ENGAGED;
   }
 #endif

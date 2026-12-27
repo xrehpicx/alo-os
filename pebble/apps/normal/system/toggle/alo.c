@@ -91,9 +91,10 @@ const PebbleProcessMd *alo_record_get_app_info(void) {
           .uuid =
               {0xA1, 0x00, 0x00, 0x01, 0x41, 0x4C, 0x4F, 0x4F, 0x53, 0x42, 0x4C, 0x45, 0x00, 0x00,
                0x00, 0xF1},
-          .visibility = ProcessVisibilityQuickLaunch,
+          .visibility = ProcessVisibilityShown,
         },
     .name = pbl_i18n_noop("alo Record"),
+    .icon_resource_id = RESOURCE_ID_AUDIO_CASSETTE_TINY,
   };
   return &s_app_info.common;
 }
@@ -106,9 +107,10 @@ const PebbleProcessMd *alo_mark_get_app_info(void) {
           .uuid =
               {0xA1, 0x00, 0x00, 0x01, 0x41, 0x4C, 0x4F, 0x4F, 0x53, 0x42, 0x4C, 0x45, 0x00, 0x00,
                0x00, 0xF2},
-          .visibility = ProcessVisibilityQuickLaunch,
+          .visibility = ProcessVisibilityShown,
         },
     .name = pbl_i18n_noop("alo Mark"),
+    .icon_resource_id = RESOURCE_ID_GENERIC_PIN_TINY,
   };
   return &s_app_info.common;
 }
