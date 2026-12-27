@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -50,6 +51,13 @@
 #endif
 /** @brief Number of FIFO read buffers. */
 #define LSM6DSO_NUM_BUFS 2
+
+/** @brief Events it detects. */
+#ifdef CONFIG_SENSOR_IMU_LSM6DSO_DOUBLE_TAP
+#define LSM6DSO_EVENTS (PBL_BIT(PBL_SENSOR_EVENT_SHAKE) | PBL_BIT(PBL_SENSOR_EVENT_DOUBLE_TAP))
+#else
+#define LSM6DSO_EVENTS PBL_BIT(PBL_SENSOR_EVENT_SHAKE)
+#endif
 
 /** @brief LSM6DSO driver state, owned by the driver. */
 struct pbl_lsm6dso_state {
@@ -156,7 +164,7 @@ extern const struct pbl_sensor_chan pbl_lsm6dso_chans[LSM6DSO_NUM_CHANS];
   static struct pbl_lsm6dso_state sym##_lsm6dso_state;                                           \
   PBL_DEVICE_INSTANCE(sym, struct pbl_lsm6dso, struct pbl_sensor, sensor) = {                    \
     .sensor = PBL_SENSOR_INIT(sym, "lsm6dso", &(_bus)->dev, &pbl_lsm6dso_ops, pbl_lsm6dso_chans, \
-                              PBL_BIT(PBL_SENSOR_EVENT_SHAKE), _mount),                          \
+                              LSM6DSO_EVENTS, _mount),                                           \
     .state = &sym##_lsm6dso_state,                                                               \
     .i2c = PBL_I2C_DEV(_bus, _addr),                                                             \
     __VA_ARGS__,                                                                                 \

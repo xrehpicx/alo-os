@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <errno.h>
 #include <inttypes.h>
@@ -115,17 +116,22 @@ static const struct pbl_lsm6dso *s_dev;
 #define LSM6DSO_CTRL2_G            0x11U
 #define LSM6DSO_CTRL3_C            0x12U
 #define LSM6DSO_CTRL5_C            0x14U
+#define LSM6DSO_CTRL8_XL           0x17U
 #define LSM6DSO_CTRL9_XL           0x18U
 #define LSM6DSO_CTRL10_C           0x19U
 #define LSM6DSO_ALL_INT_SRC        0x1AU
 #define LSM6DSO_WAKE_UP_SRC        0x1BU
+#define LSM6DSO_TAP_SRC            0x1CU
 #define LSM6DSO_STATUS_REG         0x1EU
 #define LSM6DSO_OUTX_L_G           0x22U
 #define LSM6DSO_OUTX_L_A           0x28U
 #define LSM6DSO_FIFO_STATUS1       0x3AU
 #define LSM6DSO_FIFO_STATUS2       0x3BU
 #define LSM6DSO_TAP_CFG0           0x56U
+#define LSM6DSO_TAP_CFG1           0x57U
 #define LSM6DSO_TAP_CFG2           0x58U
+#define LSM6DSO_TAP_THS_6D         0x59U
+#define LSM6DSO_INT_DUR2           0x5AU
 #define LSM6DSO_WAKE_UP_THS        0x5BU
 #define LSM6DSO_WAKE_UP_DUR        0x5CU
 #define LSM6DSO_MD1_CFG            0x5EU
@@ -209,17 +215,36 @@ static const struct pbl_lsm6dso *s_dev;
 #define LSM6DSO_TAP_CFG0_LIR             PBL_BIT(0)
 #define LSM6DSO_TAP_CFG0_INT_CLR_ON_READ PBL_BIT(6)
 
+#define LSM6DSO_TAP_CFG0_TAP_XYZ_EN PBL_GENMASK(3, 1)
+#define LSM6DSO_TAP_CFG0_SLOPE_FDS  PBL_BIT(4)
+
+// CTRL8_XL fields: a high-pass filter at the ODR divided by 200, 1 Hz at 208 Hz
+#define LSM6DSO_CTRL8_XL_HPCF_ODR_200 (5U << 5)
+
 // TAP_CFG2 fields
 #define LSM6DSO_TAP_CFG2_INTERRUPTS_ENABLE PBL_BIT(7)
 
+// TAP_SRC fields
+#define LSM6DSO_TAP_SRC_DOUBLE_TAP      PBL_BIT(4)
+#define LSM6DSO_TAP_SRC_SIGN            PBL_BIT(3)
+#define LSM6DSO_TAP_SRC_AXIS(chip_axis) PBL_BIT(2U - (chip_axis))
+
+// Double tap at 208 Hz: a knuckle on the case, not a hand on a desk. Thresholds are 32nds of the
+// full scale; at most 77 ms of shock, 38 ms of quiet after it, and 615 ms to the second one.
+#define LSM6DSO_TAP_THS_MG       1500U
+#define LSM6DSO_TAP_INT_DUR2     ((4U << 4) | (2U << 2) | 2U)
+#define LSM6DSO_TAP_PRIORITY_ZYX (5U << 5)
+
 // WAKE_UP_THS fields
 #define LSM6DSO_WAKE_UP_THS_WK_THS_MASK PBL_GENMASK(5, 0)
+#define LSM6DSO_WAKE_UP_THS_DOUBLE_TAP  PBL_BIT(7)
 
 // WAKE_UP_DUR fields
 #define LSM6DSO_WAKE_UP_DUR_WAKE_DUR_MASK PBL_GENMASK(6, 5)
 
 // MD1_CFG fields
-#define LSM6DSO_MD1_CFG_INT1_WU PBL_BIT(5)
+#define LSM6DSO_MD1_CFG_INT1_WU         PBL_BIT(5)
+#define LSM6DSO_MD1_CFG_INT1_DOUBLE_TAP PBL_BIT(3)
 
 // Raw counts to um/s2 at a range in mg, 1 mg being 9806.65 um/s2 = 196133 / 20
 #define LSM6DSO_UMS2_NUM(mg) (((mg) / 10) * 196133)
@@ -728,6 +753,38 @@ static void prv_lsm6dso_dispatch_shake(uint8_t wake_up_src, uint64_t timestamp_u
   pbl_sensor_report_event(&s_dev->sensor, &event);
 }
 
+//! Report a double tap, if there was one. @return false if the source could not be read
+static bool prv_lsm6dso_service_double_tap(uint64_t timestamp_us, bool *found) {
+  struct pbl_sensor_event event = {
+    .type = PBL_SENSOR_EVENT_DOUBLE_TAP,
+    .mod = PBL_SENSOR_MOD_Z,
+    .timestamp_us = timestamp_us,
+  };
+  uint8_t src;
+
+  *found = false;
+  if (!s_dev->state->double_tap_detection_enabled) {
+    return true;
+  }
+  if (!prv_lsm6dso_read(LSM6DSO_TAP_SRC, &src, 1)) {
+    PBL_LOG_ERR("Could not read TAP_SRC register");
+    return false;
+  }
+  if ((src & LSM6DSO_TAP_SRC_DOUBLE_TAP) == 0U) {
+    return true;
+  }
+  for (uint8_t a = 0U; a < 3U; a++) {
+    if ((src & LSM6DSO_TAP_SRC_AXIS(a)) != 0U) {
+      event.mod = (enum pbl_sensor_mod)(PBL_SENSOR_MOD_X + a);
+    }
+  }
+  event.direction = ((src & LSM6DSO_TAP_SRC_SIGN) != 0U) ? -1 : 1;
+  *found = true;
+  pbl_sensor_report_event(&s_dev->sensor, &event);
+
+  return true;
+}
+
 //! INT1 servicing pass kind, logged by the no-action diagnostic
 enum int1_pass {
   INT1_PASS_INITIAL = 0,
@@ -841,6 +898,10 @@ static bool prv_lsm6dso_service_int1(enum int1_pass pass, bool *fifo_progress) {
   }
   s_dev->state->wu_active = shake;
 
+  bool tapped;
+  (void)prv_lsm6dso_service_double_tap(int1_timed ? int1_time_us : pbl_uptime_us(), &tapped);
+  action_taken = action_taken || tapped;
+
   if (!action_taken) {
     // Registers not read this pass (gated on num_samples/shake state) log as 0
     PBL_LOG_WRN("INT1 triggered but no action taken (FIFO_STATUS2 0x%02" PRIx8
@@ -929,8 +990,9 @@ static bool prv_configure_odr(uint32_t sampling_interval_us, bool shake_detectio
   uint8_t val;
   bool ret;
 
-  // If shake detection is enabled, ensure a minimum ODR of 12.5Hz (80ms)
-  if (shake_detection_enabled && (sampling_interval_us == 0UL)) {
+  // If an event is detected, ensure a minimum ODR of 12.5Hz (80ms)
+  if ((shake_detection_enabled || s_dev->state->double_tap_detection_enabled) &&
+      (sampling_interval_us == 0UL)) {
     sampling_interval_us = 80000UL;
   }
 
@@ -952,6 +1014,11 @@ static bool prv_configure_odr(uint32_t sampling_interval_us, bool shake_detectio
   } else {
     odr = LSM6DSO_CTRL1_XL_ODR_208HZ;
     sampling_interval_us = 4807UL;
+  }
+
+  // A knock is over within a sample of the usual rates. The FIFO still batches at those.
+  if (s_dev->state->double_tap_detection_enabled) {
+    odr = LSM6DSO_CTRL1_XL_ODR_208HZ;
   }
 
   val = PBL_FIELD_PREP(LSM6DSO_CTRL1_XL_ODR_MASK, odr) | prv_fs_bits();
@@ -1046,7 +1113,12 @@ static bool prv_configure_gyro(uint32_t interval_us) {
   return true;
 }
 
-static bool prv_configure_int1(bool shake_detection_enabled, bool fifo_enabled) {
+//! Threshold register value of a double tap, at the range in effect
+static uint8_t prv_tap_threshold(void) {
+  return (uint8_t)PBL_CLAMP(LSM6DSO_TAP_THS_MG * 32U / s_range_mg[s_dev->state->range], 1U, 31U);
+}
+
+static bool prv_route_int1(bool shake_detection_enabled, bool fifo_enabled, bool quiesce) {
   bool ret;
   uint8_t int1_ctrl;
   uint8_t md1_cfg;
@@ -1063,6 +1135,12 @@ static bool prv_configure_int1(bool shake_detection_enabled, bool fifo_enabled) 
     md1_cfg |= LSM6DSO_MD1_CFG_INT1_WU;
   }
 
+  // Turned off along with the others while the FIFO is reconfigured
+  const bool double_tap = s_dev->state->double_tap_detection_enabled && !quiesce;
+  if (double_tap) {
+    md1_cfg |= LSM6DSO_MD1_CFG_INT1_DOUBLE_TAP;
+  }
+
   ret = prv_lsm6dso_write(LSM6DSO_INT1_CTRL, &int1_ctrl, 1);
   if (!ret) {
     PBL_LOG_ERR("Could not write INT1_CTRL register");
@@ -1072,7 +1150,10 @@ static bool prv_configure_int1(bool shake_detection_enabled, bool fifo_enabled) 
   PBL_LOG_DBG("INT1_CTRL configured: %02" PRIx8, int1_ctrl);
 
   // Basic interrupt functions must be enabled for the wake-up event routing
-  tap_cfg2 = shake_detection_enabled ? LSM6DSO_TAP_CFG2_INTERRUPTS_ENABLE : 0U;
+  tap_cfg2 = (shake_detection_enabled || double_tap) ? LSM6DSO_TAP_CFG2_INTERRUPTS_ENABLE : 0U;
+  if (double_tap) {
+    tap_cfg2 |= prv_tap_threshold();
+  }
   ret = prv_lsm6dso_write(LSM6DSO_TAP_CFG2, &tap_cfg2, 1);
   if (!ret) {
     PBL_LOG_ERR("Could not write TAP_CFG2 register");
@@ -1090,13 +1171,17 @@ static bool prv_configure_int1(bool shake_detection_enabled, bool fifo_enabled) 
   return true;
 }
 
+static bool prv_configure_int1(bool shake_detection_enabled, bool fifo_enabled) {
+  return prv_route_int1(shake_detection_enabled, fifo_enabled, false);
+}
+
 static void prv_lsm6dso_recover_run(void) {
   uint8_t val;
 
   s_dev->state->recovery_deferred = false;
   prv_rate_reset();
 
-  if (!prv_configure_int1(false, false)) {
+  if (!prv_route_int1(false, false, true)) {
     return;
   }
 
@@ -1168,7 +1253,7 @@ static void prv_update_int1_watchdog(void) {
     s_dev->state->int1_period_ms = (prv_word_interval_us() * s_dev->state->num_samples) / 1000;
     pbl_wallclock_work_start(&pbl_sys_workq_high, &s_dev->state->int1_wdt_timer, 1,
                              PBL_MAX(PBL_DIV_ROUND_UP(s_dev->state->int1_period_ms, 1000UL), 1U));
-  } else if (s_dev->state->shake_detection_enabled) {
+  } else if (s_dev->state->shake_detection_enabled || s_dev->state->double_tap_detection_enabled) {
     pbl_wallclock_work_start(&pbl_sys_workq_high, &s_dev->state->int1_wdt_timer, 1,
                              LSM6DSO_SHAKE_WDT_PERIOD_S);
   }
@@ -1187,7 +1272,8 @@ static void prv_stall_check_work_cb(void) {
     // Shake-only mode: re-run the servicing pass if the pad is stuck high
     // (reading the INT source clears the latch); escalate to a full recovery
     // after consecutive passes that never release it.
-    if (s_dev->state->shake_detection_enabled && pbl_gpio_get(&s_dev->int1_in)) {
+    if ((s_dev->state->shake_detection_enabled || s_dev->state->double_tap_detection_enabled) &&
+        pbl_gpio_get(&s_dev->int1_in)) {
       prv_lsm6dso_int1_work_handler();
       // A pad released by the pass is healthy; count only a still-high pad
       if (!pbl_gpio_get(&s_dev->int1_in)) {
@@ -1245,7 +1331,13 @@ static int prv_write_wk_ths(int32_t mm_s2, uint8_t range) {
       mm_s2 <= 0 ? 0
                  : (((int64_t)mm_s2 * 2 - 1) * LSM6DSO_WK_THS_STEP_DEN + 2 * num - 1) / (2 * num);
   const uint8_t raw = (uint8_t)PBL_MIN(steps, 63);
-  const uint8_t val = PBL_FIELD_PREP(LSM6DSO_WAKE_UP_THS_WK_THS_MASK, raw);
+  // The high-pass filter gives the whole of a swing, the slope filter half of what two samples
+  // differ
+  const uint8_t steps_set =
+      s_dev->state->double_tap_detection_enabled ? (uint8_t)PBL_MIN(raw * 2U, 63U) : raw;
+  const uint8_t val =
+      PBL_FIELD_PREP(LSM6DSO_WAKE_UP_THS_WK_THS_MASK, steps_set) |
+      (s_dev->state->double_tap_detection_enabled ? LSM6DSO_WAKE_UP_THS_DOUBLE_TAP : 0U);
 
   if (!prv_lsm6dso_write(LSM6DSO_WAKE_UP_THS, &val, 1)) {
     PBL_LOG_ERR("Could not write WAKE_UP_THS register");
@@ -1424,7 +1516,7 @@ static int prv_set_sampling_interval(enum pbl_sensor_type type, uint32_t interva
 
     // Report what was sampled at the old rate before changing it
     if (was_streaming) {
-      prv_configure_int1(false, false);
+      prv_route_int1(false, false, true);
       (void)prv_lsm6dso_drain_fifo();
     }
 
@@ -1474,7 +1566,7 @@ static int prv_set_num_samples(uint32_t num_samples) {
   }
 
   // Disable all INT1 before changing FIFO threshold
-  prv_configure_int1(false, false);
+  prv_route_int1(false, false, true);
 
   // Config change invalidates any queued stall check; re-arm the peek trigger
   s_dev->state->recovery_pending = false;
@@ -1694,6 +1786,42 @@ static int prv_set_shake_detection(bool on) {
   return 0;
 }
 
+#ifdef CONFIG_SENSOR_IMU_LSM6DSO_DOUBLE_TAP
+static int prv_set_double_tap_detection(bool on) {
+  struct pbl_lsm6dso_state *state = s_dev->state;
+  const uint8_t cfg0 = LSM6DSO_TAP_CFG0_LIR | LSM6DSO_TAP_CFG0_INT_CLR_ON_READ |
+                       (on ? LSM6DSO_TAP_CFG0_TAP_XYZ_EN | LSM6DSO_TAP_CFG0_SLOPE_FDS : 0U);
+  // Between two samples at 208 Hz an arm hardly moves: shakes need another filter than at 26 Hz
+  const uint8_t ctrl8 = on ? LSM6DSO_CTRL8_XL_HPCF_ODR_200 : 0U;
+  const uint8_t cfg1 = LSM6DSO_TAP_PRIORITY_ZYX | prv_tap_threshold();
+  const uint8_t ths_z = prv_tap_threshold();
+  const uint8_t dur = LSM6DSO_TAP_INT_DUR2;
+  uint8_t src;
+
+  state->double_tap_detection_enabled = on;
+  if (!prv_lsm6dso_write(LSM6DSO_CTRL8_XL, &ctrl8, 1) ||
+      !prv_lsm6dso_write(LSM6DSO_TAP_CFG1, &cfg1, 1) ||
+      !prv_lsm6dso_write(LSM6DSO_TAP_THS_6D, &ths_z, 1) ||
+      !prv_lsm6dso_write(LSM6DSO_INT_DUR2, &dur, 1) ||
+      !prv_lsm6dso_write(LSM6DSO_TAP_CFG0, &cfg0, 1) ||
+      prv_write_wk_ths(state->wk_ths_mm_s2, state->range) != 0 ||
+      !prv_configure_odr(state->req_interval_us, state->shake_detection_enabled)) {
+    PBL_LOG_ERR("Could not configure double taps");
+    state->double_tap_detection_enabled = false;
+    return -EIO;
+  }
+
+  // Whatever was latched before is not a knock
+  (void)prv_lsm6dso_read(LSM6DSO_TAP_SRC, &src, 1);
+  if (!prv_configure_int1(state->shake_detection_enabled, state->fifo_on)) {
+    return -EIO;
+  }
+  prv_update_int1_watchdog();
+
+  return 0;
+}
+#endif
+
 static int prv_set_shake_threshold(int32_t *mm_s2) {
   struct pbl_lsm6dso_state *state = s_dev->state;
   const int32_t req = PBL_MAX(*mm_s2, 0);
@@ -1760,7 +1888,7 @@ static int prv_set_range(int32_t *mm_s2) {
   if (range != old) {
     // Report what was measured at the old range, and queue no more of it
     if (was_streaming) {
-      prv_configure_int1(false, false);
+      prv_route_int1(false, false, true);
       (void)prv_lsm6dso_drain_fifo();
       if (!prv_lsm6dso_bypass_fifo()) {
         return -EIO;
@@ -1895,6 +2023,11 @@ static int prv_flush(const struct pbl_sensor *sensor) {
 
 static int prv_set_event(const struct pbl_sensor *sensor, enum pbl_sensor_event_type type,
                          bool on) {
+#ifdef CONFIG_SENSOR_IMU_LSM6DSO_DOUBLE_TAP
+  if (type == PBL_SENSOR_EVENT_DOUBLE_TAP) {
+    return prv_set_double_tap_detection(on);
+  }
+#endif
   if (type != PBL_SENSOR_EVENT_SHAKE) {
     return -ENOTSUP;
   }
