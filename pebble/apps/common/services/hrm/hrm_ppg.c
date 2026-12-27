@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "hrm_agc.h"
 
@@ -11,6 +12,7 @@
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
+#include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 #include <pbl/util/math.h>
@@ -115,6 +117,9 @@ static struct {
   uint32_t accel_next;
   uint32_t accel_phase;
   bool is_wear;
+  bool has_verdict; //!< A wear verdict was reported, and is not just assumed.
+  bool verdict;
+  uint64_t verdict_ms;
   bool spo2_assumed_wear;
   bool wear_before_spo2;
 } s_ppg = {
@@ -215,6 +220,22 @@ void hrm_ppg_report_wear(bool worn) {
   PBL_LOG_DBG("Wear %u", worn);
 
   s_ppg.is_wear = worn;
+
+  pbl_mutex_lock(&s_ppg.lock, PBL_FOREVER);
+  s_ppg.has_verdict = true;
+  s_ppg.verdict = worn;
+  s_ppg.verdict_ms = pbl_uptime_ms();
+  pbl_mutex_unlock(&s_ppg.lock);
+}
+
+bool hrm_ppg_get_wear(bool *worn, uint32_t *age_ms) {
+  pbl_mutex_lock(&s_ppg.lock, PBL_FOREVER);
+  const bool known = s_ppg.has_verdict;
+  *worn = known && s_ppg.verdict;
+  *age_ms = known ? (uint32_t)PBL_MIN(pbl_uptime_ms() - s_ppg.verdict_ms, (uint64_t)UINT32_MAX)
+                  : UINT32_MAX;
+  pbl_mutex_unlock(&s_ppg.lock);
+  return known;
 }
 
 static void prv_set_wear_policy(bool spo2_path) {

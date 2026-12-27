@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -145,6 +146,18 @@ void hrm_ppg_report_hrv(const int32_t *rri_ms, uint8_t num, uint8_t confidence);
  * @param worn True if the watch is on the wrist.
  */
 void hrm_ppg_report_wear(bool worn);
+
+/**
+ * @brief Get the last wear verdict.
+ *
+ * The service assumes a watch is worn until it is told otherwise, and while it measures SpO2. For
+ * anything private that is the wrong way round: this only gives what was measured.
+ *
+ * @param[out] worn Whether the watch was on the wrist, false without a verdict.
+ * @param[out] age_ms How long ago.
+ * @return false if there is no verdict: treat the watch as taken off.
+ */
+bool hrm_ppg_get_wear(bool *worn, uint32_t *age_ms);
 
 /** @cond INTERNAL_HIDDEN */
 int hrm_ppg_start(HRMFeature features, bool low_latency);
