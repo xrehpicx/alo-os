@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Raj Sharma
+# SPDX-License-Identifier: Apache-2.0
+
+config SERVICE_ALO
+    bool "alo"
+    depends on SHELL_NORMAL && BT && RNG && SETTINGS && TOUCH && PLATFORM_COLOR && \
+               SERVICE_MIC_MANAGER && SERVICE_VOICE && SERVICE_NOTIFICATIONS && \
+               SERVICE_SERVICES_NORMAL
+    default y
+    help
+      The direct, encrypted link to the alo app over a GATT service of its
+      own, with its Privacy Lock, Ghost Mode, marks and recordings. See
+      docs/alo-ble-protocol.md. The Pebble app's services are not touched.
+
+if SERVICE_ALO
+
+config SERVICE_ALO_WELCOME
+    bool "First boot prompt"
+    default y
+    help
+      Show once, after installing, how to connect the alo app. The
+      integration tests turn it off, as they start from an empty flash.
+
+config SERVICE_ALO_TEST_RESET
+    bool "Console command that forgets everything"
+    depends on SHELL
+    help
+      For the integration tests, which start each from an unpaired watch. It
+      is a way around the Privacy Lock: never for a watch in use.
+
+module = SERVICE_ALO
+module-str = alo
+source "subsys/logging/Kconfig.template.log_level"
+
+endif

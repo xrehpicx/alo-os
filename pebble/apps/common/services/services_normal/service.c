@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <string.h>
 
@@ -9,6 +10,7 @@
 
 #include <pebble/services/activity/activity.h>
 #include <pebble/services/alarms/alarm.h>
+#include <pebble/services/alo/alo.h>
 #include <pebble/services/app_cache.h>
 #include <pebble/services/app_glances/app_glance_service.h>
 #include <pebble/services/blob_db/api.h>
@@ -121,6 +123,9 @@ void services_normal_init(void) {
 
 #ifdef CONFIG_SERVICE_MIC_MANAGER
   mic_manager_init();
+#endif
+#ifdef CONFIG_SERVICE_ALO
+  alo_init();
 #endif
 #ifdef CONFIG_SERVICE_MIC_STREAM
   mic_stream_service_init();

@@ -1,6 +1,8 @@
 /*
  * SPDX-FileCopyrightText: 2026 Core Devices LLC
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for alo os by Raj Sharma, 2026.
  */
 
 #pragma once
@@ -38,6 +40,11 @@
 #define MBEDTLS_ECP_FIXED_POINT_OPTIM 0
 
 #define MBEDTLS_NO_PLATFORM_ENTROPY
+
+#if defined(CONFIG_SERVICE_ALO) && !defined(CONFIG_NET_TLS)
+/* AES-GCM, for the frames of the alo GATT service. */
+#define MBEDTLS_GCM_C
+#endif
 
 #ifdef CONFIG_NET_PPP_CHAP
 /* MD5, for CHAP on PPP links only. */

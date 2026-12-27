@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for alo os by Raj Sharma, 2026.
 
 pbl_add_subdirectory_ifdef(CONFIG_SERVICE_ACCEL_MANAGER accel_manager)
 pbl_add_subdirectory_ifdef(CONFIG_SERVICE_ACTIVITY activity)
 pbl_add_subdirectory_ifdef(CONFIG_SERVICE_ALARMS alarms)
+pbl_add_subdirectory_ifdef(CONFIG_SERVICE_ALO alo)
 pbl_add_subdirectory_ifdef(CONFIG_SERVICE_ANIMATION_SERVICE animation_service)
 pbl_add_subdirectory_ifdef(CONFIG_SERVICE_APP_CACHE app_cache)
 pbl_add_subdirectory_ifdef(CONFIG_SERVICE_APP_FETCH_ENDPOINT app_fetch_endpoint)

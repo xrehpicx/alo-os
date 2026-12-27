@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/analytics/analytics.h>
 #include <pbl/bluetooth/ancs.h>
@@ -9,6 +10,9 @@
 #include <pbl/util/testing.h>
 #include <pbl/wire/wire.h>
 
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo.h>
+#endif
 #include <pebble/core/comm_session.h>
 #include <pebble/core/event_loop.h>
 #include <pebble/popups/phone_ui.h>
@@ -365,6 +369,14 @@ PBL_T_STATIC void prv_handle_phone_event(void *data) {
     PBL_LOG_DBG("PebblePhoneEvent: %d, Call in progress: %s, Connected: %s", event.type,
                 s_call_in_progress ? "T" : "F", s_mobile_app_is_connected ? "T" : "F");
   }
+
+#ifdef CONFIG_SERVICE_ALO
+  if (event.type == PhoneEventType_Incoming || event.type == PhoneEventType_Outgoing ||
+      event.type == PhoneEventType_Start) {
+    // A call may need the microphone, and is nobody else's to record.
+    alo_record_stop(ALO_RECORD_REASON_INTERRUPTED);
+  }
+#endif
 
   switch (event.type) {
     case PhoneEventType_Incoming:

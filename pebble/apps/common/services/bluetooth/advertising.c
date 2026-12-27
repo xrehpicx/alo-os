@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <string.h>
 
@@ -15,6 +16,9 @@
 
 #include <host/ble_gap.h>
 #include <host/ble_hs.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo.h>
+#endif
 #include <pebble/services/bluetooth/advertising.h>
 #include <pebble/services/bluetooth/local_id.h>
 #include <pebble/services/mfg_info.h>
@@ -77,9 +81,21 @@ static int prv_set_discovery_fields(void) {
     .tx_pwr_lvl_is_present = 1,
     .tx_pwr_lvl = BLE_HS_ADV_TX_PWR_LVL_AUTO,
   };
+#ifdef CONFIG_SERVICE_ALO
+  // The 8 bytes the manufacturer data leaves, as service data of the Pebble service. The UUID of
+  // the alo service needs 18.
+  const uint8_t alo_beacon[] = {
+    PBL_BT_PPS_UUID_16BIT & 0xFF, PBL_BT_PPS_UUID_16BIT >> 8, ALO_BEACON_MAGIC_0,
+    ALO_BEACON_MAGIC_1,           ALO_PROTO_VERSION,          alo_can_pair() ? 0x01 : 0x00,
+  };
+#endif
   const struct ble_hs_adv_fields rsp_fields = {
     .mfg_data = (const uint8_t *)&mfg_data,
     .mfg_data_len = sizeof(mfg_data),
+#ifdef CONFIG_SERVICE_ALO
+    .svc_data_uuid16 = alo_beacon,
+    .svc_data_uuid16_len = sizeof(alo_beacon),
+#endif
   };
   size_t name_max;
   int rc;
@@ -105,6 +121,26 @@ static int prv_set_discovery_fields(void) {
 static int prv_set_reconnect_fields(void) {
   int rc;
 
+#ifdef CONFIG_SERVICE_ALO
+  /* The Mac or the iPad of the user looks for the service: only the phone knows the address. */
+  if (alo_is_paired()) {
+    static const ble_uuid128_t alo_uuid = {
+      .u = {.type = BLE_UUID_TYPE_128},
+      .value = {ALO_UUID128_BYTES(ALO_UUID_SERVICE)},
+    };
+    const struct ble_hs_adv_fields fields = {
+      .uuids128 = &alo_uuid,
+      .num_uuids128 = 1,
+      .uuids128_is_complete = 1,
+    };
+
+    rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+      return rc;
+    }
+    return ble_gap_adv_rsp_set_data(nullptr, 0);
+  }
+#endif
   /* A bonded phone reconnects to the address alone: an empty payload saves power. */
   rc = ble_gap_adv_set_data(nullptr, 0);
   if (rc != 0) {

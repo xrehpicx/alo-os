@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for alo os by Raj Sharma, 2026.
 
 # The timezone database the tests check against, as a C array. The
 # firmware bakes the same bytes into a resource.
@@ -343,6 +344,12 @@ pebble_unit_test(test_app_cache
 pebble_unit_test(test_mic_manager
   SOURCES
     pebble/apps/common/services/mic_manager/mic_manager.c
+)
+
+pebble_unit_test(test_mic_manager_alo
+  SOURCES
+    pebble/apps/common/services/mic_manager/mic_manager.c
+  DEFINES CONFIG_SERVICE_ALO=1
 )
 
 pebble_unit_test(test_mic_stream
@@ -692,6 +699,7 @@ pebble_unit_test(test_system_versions
 )
 
 add_subdirectory(activity)
+add_subdirectory(alo)
 add_subdirectory(app_message)
 add_subdirectory(battery)
 add_subdirectory(blob_db)

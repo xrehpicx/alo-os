@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for alo os by Raj Sharma, 2026.
 
 menu "Services"
 
 rsource "accel_manager/Kconfig"
 rsource "activity/Kconfig"
 rsource "alarms/Kconfig"
+rsource "alo/Kconfig"
 rsource "animation_service/Kconfig"
 rsource "app_cache/Kconfig"
 rsource "app_fetch_endpoint/Kconfig"
