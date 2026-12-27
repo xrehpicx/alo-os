@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <string.h>
 
@@ -145,6 +146,21 @@ Window *modal_manager_get_top_window(void) {
 }
 
 FAKE_VOID_FUNC(modal_manager_render, GContext *);
+FAKE_VOID_FUNC(modal_manager_mark_dirty);
+
+#ifdef CONFIG_SERVICE_ALO
+static bool s_indicator_visible;
+bool alo_indicator_is_visible(void) {
+  return s_indicator_visible;
+}
+//! A strip at the top, as the recording bar.
+FAKE_VOID_FUNC(alo_indicator_draw, GContext *);
+static void prv_draw_strip(GContext *ctx) {
+  memset(s_framebuffer_data, 0xf0, 4 * PBL_DISPLAY_WIDTH);
+  framebuffer_mark_dirty_rect(compositor_get_framebuffer(), GRect(0, 0, PBL_DISPLAY_WIDTH, 4));
+}
+FAKE_VOID_FUNC(alo_indicator_on_screen);
+#endif
 
 ModalProperty modal_manager_get_properties(void) {
   if (!s_modal_window_present) {
@@ -208,6 +224,7 @@ bool compositor_display_update_in_progress(void) {
 }
 
 static bool s_render_pending;
+static int s_count_app_render_requests;
 void app_render_request(void *data) {
 }
 
@@ -215,6 +232,9 @@ void app_render_finished(void *data) {
 }
 
 bool process_manager_call(PebbleTask task, pbl_work_call_fn_t callback, void *data) {
+  if (callback == app_render_request) {
+    s_count_app_render_requests++;
+  }
   if (callback == app_render_finished) {
     s_render_pending = false;
     s_app_framebuffer_fetched = false;
@@ -299,6 +319,14 @@ PBL_TEST_SETUP(compositor) {
   s_last_bitblt_rect = GRectZero;
   s_last_marked_rect = GRectZero;
   RESET_FAKE(modal_manager_render);
+  RESET_FAKE(modal_manager_mark_dirty);
+  s_count_app_render_requests = 0;
+#ifdef CONFIG_SERVICE_ALO
+  s_indicator_visible = false;
+  RESET_FAKE(alo_indicator_draw);
+  RESET_FAKE(alo_indicator_on_screen);
+  alo_indicator_draw_fake.custom_fake = prv_draw_strip;
+#endif
 
   s_display_update_in_progress = false;
 
@@ -904,3 +932,67 @@ PBL_TEST(compositor, scaled_app_frame_keeps_the_aspect_ratio) {
   // Nothing to scale
   prv_assert_scaled_app_frame(GSizeZero, GRect(0, 0, w, h));
 }
+
+PBL_TEST(compositor, redraw_asks_whoever_is_on_screen) {
+  compositor_redraw();
+  pbl_test_assert_eq(s_count_app_render_requests, 1);
+  pbl_test_assert_eq(modal_manager_mark_dirty_fake.call_count, 0);
+
+  s_modal_window_present = true;
+  compositor_transition(nullptr);
+  compositor_redraw();
+  pbl_test_assert_eq(s_count_app_render_requests, 1);
+  pbl_test_assert_eq(modal_manager_mark_dirty_fake.call_count, 1);
+}
+
+#ifdef CONFIG_SERVICE_ALO
+PBL_TEST(compositor, indicator_goes_over_every_frame) {
+  compositor_app_render_ready();
+  pbl_test_assert_eq(alo_indicator_draw_fake.call_count, 0);
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, 0);
+
+  // Over the app, also when the app changed nothing.
+  s_indicator_visible = true;
+  compositor_app_render_ready();
+  compositor_app_render_ready();
+  pbl_test_assert_eq(alo_indicator_draw_fake.call_count, 2);
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, 2);
+  pbl_test_assert_eq(s_framebuffer_data[0], 0xf0);
+
+  // Over a notification, and over the transition to it: drawn after what is under it.
+  s_modal_window_present = true;
+  compositor_transition(nullptr);
+  compositor_modal_render_ready();
+  const int draws = alo_indicator_draw_fake.call_count;
+  pbl_test_assert(draws >= 3);
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, draws);
+  pbl_test_assert_eq(s_count_display_update, draws + 1);
+}
+
+PBL_TEST(compositor, microphone_waits_for_the_display) {
+  s_indicator_visible = true;
+  // Drawn, but the frame never got to the display.
+  s_display_update_success = false;
+  compositor_app_render_ready();
+  pbl_test_assert_eq(alo_indicator_draw_fake.call_count, 1);
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, 0);
+  // Nor does unfreezing the screen count as a frame.
+  s_display_update_success = true;
+  compositor_unfreeze();
+  prv_run_launcher_callback();
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, 0);
+
+  compositor_app_render_ready();
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, 1);
+}
+
+PBL_TEST(compositor, indicator_leaves_nothing_behind) {
+  s_indicator_visible = true;
+  compositor_app_render_ready();
+  pbl_test_assert_eq(s_framebuffer_data[0], 0xf0);
+  s_indicator_visible = false;
+  compositor_redraw();
+  compositor_app_render_ready();
+  pbl_test_assert_eq(s_framebuffer_data[0], 0);
+}
+#endif

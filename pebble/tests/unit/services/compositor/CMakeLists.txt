@@ -1,11 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for alo os by Raj Sharma, 2026.
 
 pebble_unit_test(test_compositor
   SOURCES
     pebble/subsys/graphics/draw/gtypes.c
     pebble/apps/common/services/compositor/compositor.c
   FUZZ
+)
+
+# With the recording bar of alo os.
+pebble_unit_test(test_compositor_alo
+  SOURCE test_compositor.c
+  SOURCES
+    pebble/subsys/graphics/draw/gtypes.c
+    pebble/apps/common/services/compositor/compositor.c
+  DEFINES CONFIG_SERVICE_ALO=1
 )
 
 pebble_unit_test(test_compositor_display
