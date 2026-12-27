@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -366,13 +367,13 @@ bool vibe_pattern_enqueue_step(uint32_t duration_ms, bool on) {
                                        on ? s_vibe_strength_default : VIBE_STRENGTH_OFF);
 }
 
-bool vibe_pattern_enqueue_effect(VibeEffect effect, uint8_t scale) {
-  static const uint8_t s_primitives[] = {
-    [VibeEffect_Tick] = PBL_HAPTICS_PRIMITIVE_TICK,
-    [VibeEffect_Click] = PBL_HAPTICS_PRIMITIVE_CLICK,
-    [VibeEffect_Thud] = PBL_HAPTICS_PRIMITIVE_THUD,
-  };
+static const uint8_t s_primitives[] = {
+  [VibeEffect_Tick] = PBL_HAPTICS_PRIMITIVE_TICK,
+  [VibeEffect_Click] = PBL_HAPTICS_PRIMITIVE_CLICK,
+  [VibeEffect_Thud] = PBL_HAPTICS_PRIMITIVE_THUD,
+};
 
+bool vibe_pattern_enqueue_effect(VibeEffect effect, uint8_t scale) {
   const int32_t strength = s_vibe_strength_default * PBL_MIN(scale, 100) / 100;
 
   if ((unsigned int)effect >= PBL_ARRAY_SIZE(s_primitives)) {
@@ -428,6 +429,8 @@ void vibe_pattern_hold(uint32_t duration_ms, uint8_t scale) {
   pbl_mutex_unlock(&s_vibe_pattern_mutex);
 }
 
+static void prv_clear_pattern(const VibePatternOwner *owner);
+
 void vibe_pattern_trigger_start(void) {
   pbl_mutex_lock(&s_vibe_pattern_mutex, PBL_FOREVER);
   if (s_num_steps == 0 || s_pattern_in_progress || s_pattern_clearing) {
@@ -452,6 +455,25 @@ void vibe_pattern_trigger_start(void) {
   }
 
   pbl_mutex_unlock(&s_vibe_pattern_mutex);
+}
+
+bool vibe_pattern_play_now(VibeEffect effect, uint8_t min_strength) {
+  const int32_t strength = PBL_MAX(s_vibe_strength_default, (int32_t)PBL_MIN(min_strength, 100));
+
+  if ((unsigned int)effect >= PBL_ARRAY_SIZE(s_primitives) || strength == VIBE_STRENGTH_OFF) {
+    return false;
+  }
+  prv_clear_pattern(nullptr);
+  if (!prv_enqueue_step(
+          &(struct pbl_haptics_step)PBL_HAPTICS_STEP_PRIMITIVE(s_primitives[effect], strength))) {
+    return false;
+  }
+  vibe_pattern_trigger_start();
+
+  pbl_mutex_lock(&s_vibe_pattern_mutex, PBL_FOREVER);
+  const bool enabled = s_vibe_service_enabled;
+  pbl_mutex_unlock(&s_vibe_pattern_mutex);
+  return enabled;
 }
 
 // Stop the active pattern and drop queued steps, of @p owner only unless it is nullptr.

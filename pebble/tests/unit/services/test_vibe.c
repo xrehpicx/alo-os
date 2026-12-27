@@ -654,3 +654,27 @@ PBL_TEST(vibe, hold_does_not_take_over_another_owner) {
   pbl_test_assert_eq(s_last_strength_set, VIBE_STRENGTH_MAX);
   pbl_test_assert_eq(fake_work_timeout_ms(fake_work_get_next()), 500);
 }
+
+// A microphone that opens is felt also with vibrations turned off, and over whatever plays.
+PBL_TEST(vibe, play_now_is_not_a_matter_of_taste) {
+  s_props.primitives = PBL_BIT(PBL_HAPTICS_PRIMITIVE_CLICK);
+  vibes_set_default_vibe_strength(VIBE_STRENGTH_OFF);
+  pbl_test_assert(vibe_pattern_play_now(VibeEffect_Click, 40));
+  prv_start_vibes();
+  pbl_test_assert_eq(s_play_count, 1);
+  pbl_test_assert_eq(s_last_primitive, PBL_HAPTICS_PRIMITIVE_CLICK);
+  prv_run_vibes();
+
+  vibes_set_default_vibe_strength(VIBE_STRENGTH_MAX);
+  vibes_long_pulse();
+  prv_start_vibes();
+  pbl_test_assert(vibe_pattern_play_now(VibeEffect_Click, 40));
+  prv_start_vibes();
+  pbl_test_assert_eq(s_play_count, 2);
+  prv_run_vibes();
+
+  // Whoever asks has to know that nothing was felt.
+  vibe_service_set_enabled(false);
+  pbl_test_assert(!vibe_pattern_play_now(VibeEffect_Click, 40));
+  vibe_service_set_enabled(true);
+}

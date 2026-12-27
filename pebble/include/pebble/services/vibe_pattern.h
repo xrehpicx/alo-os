@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -141,6 +142,18 @@ bool vibe_pattern_enqueue_step(uint32_t duration_ms, bool on);
  * full.
  */
 bool vibe_pattern_enqueue_effect(VibeEffect effect, uint8_t scale);
+
+/**
+ * @brief Play an effect now, in place of whatever plays.
+ *
+ * For what the wearer has to feel, such as a microphone that opens: it is played at the default
+ * strength, but at @p min_strength at least, also with vibrations turned off in the settings.
+ *
+ * @param effect Effect.
+ * @param min_strength Lowest strength, 1 to 100.
+ * @return True if it plays, false if it cannot, as while the motor is disabled.
+ */
+bool vibe_pattern_play_now(VibeEffect effect, uint8_t min_strength);
 
 /**
  * @brief Vibrate at a strength for a time, from now.
