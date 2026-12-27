@@ -36,6 +36,12 @@ bool alo_crypto_ecdh_keypair(uint8_t priv[ALO_KEY_LEN], uint8_t pub[ALO_PUBKEY_L
 bool alo_crypto_ecdh_shared(const uint8_t priv[ALO_KEY_LEN], const uint8_t peer[ALO_PUBKEY_LEN],
                             uint8_t shared[ALO_KEY_LEN]);
 
+//! X25519, as in RFC 7748 and CryptoKit's Curve25519.KeyAgreement. As slow as P-256.
+bool alo_crypto_x25519_keypair(uint8_t priv[ALO_X25519_LEN], uint8_t pub[ALO_X25519_LEN]);
+//! @return false also for a peer key that would lead to a secret anybody knows.
+bool alo_crypto_x25519_shared(const uint8_t priv[ALO_X25519_LEN],
+                              const uint8_t peer[ALO_X25519_LEN], uint8_t shared[ALO_X25519_LEN]);
+
 //! AES-128-GCM with a 16-byte tag, in place.
 bool alo_crypto_seal(const uint8_t key[ALO_SESSION_KEY_LEN], const uint8_t nonce[ALO_GCM_NONCE_LEN],
                      const uint8_t *aad, size_t aad_len, uint8_t *data, size_t len,

@@ -28,3 +28,33 @@ pebble_unit_test(test_alo_session
     -Wno-unused-but-set-variable
     -Wno-array-bounds
 )
+
+pebble_unit_test(test_alo_motion
+  SOURCES pebble/apps/common/services/alo/alo_motion.c
+)
+
+pebble_unit_test(test_alo_guard
+  SOURCES pebble/apps/common/services/alo/alo_guard.c
+)
+
+pebble_unit_test(test_alo_sniff
+  SOURCES pebble/apps/common/services/alo/alo_sniff.c
+  INCLUDES third_party/libfvad/libfvad/include
+  LIBS fvad
+)
+
+pebble_unit_test(test_alo_burst
+  SOURCES
+    pebble/apps/common/services/alo/alo_burst.c
+    pebble/apps/common/services/alo/alo_wire.c
+)
+
+pebble_unit_test(test_alo_context
+  SOURCES
+    pebble/apps/common/services/alo/alo_context.c
+    pebble/apps/common/services/alo/alo_wire.c
+)
+
+pebble_unit_test(test_alo_ink
+  SOURCES pebble/apps/common/services/alo/alo_ink.c
+)

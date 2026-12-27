@@ -3,15 +3,13 @@
 
 //! The alo watchface: the time inside the Enso Day, a ring of 48 half hours. On a screen the wearer
 //! woke, a tap records or stops, or cuts an answer short, a swipe up marks the moment and a swipe
-//! down strikes the last minute.
+//! down strikes the last minute. Two taps mark it too, while Ambient or a meeting is on.
 
 #include <stdlib.h>
 #include <time.h>
 
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/time.h>
-#include <pbl/util/math.h>
-#include <pbl/util/trig.h>
 
 #include <pebble/applib/app.h>
 #include <pebble/applib/app_malloc.h>
@@ -20,22 +18,19 @@
 #include <pebble/applib/tick_timer_service.h>
 #include <pebble/applib/touch_service.h>
 #include <pebble/apps/watch/alo/face.h>
-#include <pebble/graphics/draw/circle.h>
+#include <pebble/graphics/draw/graphics.h>
 #include <pebble/graphics/text/text.h>
+#include <pebble/popups/alo_ring.h>
 #include <pebble/process_state/app_state/app_state.h>
 #include <pebble/services/alo/alo.h>
 #include <pebble/services/clock.h>
 #include <pebble/services/time.h>
-#include <pebble/services/vibe_pattern.h>
 #include <pebble/ui/app_window_stack.h>
 #include <pebble/ui/ui.h>
 
-#define RING_MARGIN 6
-#define RING_MAX    18 //!< Thickness of a beat at full level.
-#define RING_MIN    2
-
 #define TAP_MAX_MOVE   14
 #define TAP_MAX_MS     600
+#define DOUBLE_TAP_MS  350 //!< A second tap within this makes it one of two, which mark.
 #define SWIPE_MIN_MOVE 45
 #define NOTE_MS        2000
 
@@ -46,6 +41,7 @@ typedef struct AloFaceData {
   char date_text[16];
   const char *note; //!< What the last gesture did, shown for a moment instead of the date.
   AppTimer *note_timer;
+  AppTimer *tap_timer; //!< A tap that waits to see if another follows.
   bool touching;
   int16_t touch_x;
   int16_t touch_y;
@@ -59,64 +55,13 @@ static void prv_mark_dirty(AloFaceData *data) {
 // Drawing
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-static GColor prv_tone_color(uint8_t tone, uint8_t accent) {
-  static const uint8_t s_tones[] = {
-    GColorLightGrayARGB8,
-    GColorVividCeruleanARGB8,
-    GColorMediumAquamarineARGB8,
-    GColorChromeYellowARGB8,
-    GColorSunsetOrangeARGB8,
-    GColorLavenderIndigoARGB8,
-    GColorShockingPinkARGB8,
-    GColorBrightGreenARGB8,
-    GColorPastelYellowARGB8,
-    GColorPictonBlueARGB8,
-    GColorMelonARGB8,
-    GColorMintGreenARGB8,
-    GColorRichBrilliantLavenderARGB8,
-    GColorRajahARGB8,
-    GColorCelesteARGB8,
-  };
-
-  return (GColor){.argb = (tone == 0) ? accent : s_tones[tone - 1]};
-}
-
-static void prv_draw_beat(GContext *ctx, const GRect *ring, int beat, uint16_t thickness,
-                          GColor color) {
-  // Midnight is at the top. A small gap keeps the beats apart.
-  const int32_t step = TRIG_MAX_ANGLE / ALO_ENSO_BEATS;
-  const int32_t gap = step / 6;
-
-  graphics_context_set_fill_color(ctx, color);
-  graphics_fill_radial(ctx, *ring, GOvalScaleModeFitCircle, thickness, (beat * step) + gap,
-                       ((beat + 1) * step) - gap);
-}
-
 static void prv_draw_ring(GContext *ctx, const GRect *bounds) {
-  const GRect ring = grect_inset_internal(*bounds, RING_MARGIN, RING_MARGIN);
   struct alo_enso enso;
+  struct alo_ink ink;
+  const bool has_enso = alo_get_enso(&enso);
+  const bool has_ink = alo_get_ink(&ink);
 
-  if (!alo_get_enso(&enso)) {
-    return; // Nothing, stale or locked: only the time.
-  }
-  const int now = time_util_get_minute_of_day(pbl_realtime()) / 30;
-  for (int i = 0; i < ALO_ENSO_BEATS; i++) {
-    const uint8_t level = enso.beats[i] & 0x0F;
-    const uint8_t tone = enso.beats[i] >> 4;
-
-    if (i == now) {
-      prv_draw_beat(ctx, &ring, i, RING_MAX, GColorWhite);
-    } else if (level == 0) {
-      prv_draw_beat(ctx, &ring, i, RING_MIN, GColorDarkGray);
-    } else {
-      // Style 1 keeps every beat thin, style 2 every beat full.
-      const uint16_t thickness = (enso.style == 1) ? 2 * RING_MIN
-                                 : (enso.style == 2)
-                                     ? RING_MAX
-                                     : RING_MIN + (((RING_MAX - RING_MIN) * level) / 15);
-      prv_draw_beat(ctx, &ring, i, thickness, prv_tone_color(tone, enso.accent));
-    }
-  }
+  alo_ring_draw(ctx, bounds, has_enso ? &enso : nullptr, has_ink ? &ink : nullptr);
 }
 
 static const char *prv_line(AloFaceData *data) {
@@ -131,6 +76,9 @@ static const char *prv_line(AloFaceData *data) {
   }
   if ((alo_get_phone_state() & ALO_PHONE_ASK) != 0) {
     return pbl_i18n_get("Tap to stop", data);
+  }
+  if ((alo_get_phone_state() & ALO_PHONE_PAUSED) != 0) {
+    return pbl_i18n_get("Paused", data);
   }
   return data->date_text;
 }
@@ -192,35 +140,54 @@ static const char *prv_describe(enum alo_error error, const char *done) {
   }
 }
 
-static void prv_feel(VibeEffect effect) {
-  (void)vibe_pattern_enqueue_effect(effect, 100);
-  vibe_pattern_trigger_start();
-}
-
 static void prv_handle_tap(AloFaceData *data) {
   if ((alo_get_phone_state() & ALO_PHONE_ASK) != 0) {
     const enum alo_error error = alo_ask_stop(ALO_SOURCE_TOUCH);
 
-    prv_feel(error == ALO_OK ? VibeEffect_Click : VibeEffect_Tick);
+    (void)alo_feel(error == ALO_OK ? ALO_FEEL_PAUSED : ALO_FEEL_UNDONE);
     prv_show_note(data, prv_describe(error, pbl_i18n_noop("Stopped")));
     return;
   }
   if (alo_is_recording()) {
     alo_record_stop(ALO_RECORD_REASON_USER);
-    prv_feel(VibeEffect_Thud);
+    (void)alo_feel(ALO_FEEL_PAUSED);
     prv_show_note(data, pbl_i18n_noop("Stopped"));
     return;
   }
-  const enum alo_error error = alo_record_start();
-  prv_feel(error == ALO_OK ? VibeEffect_Click : VibeEffect_Tick);
+  // The click comes with the recording itself.
+  const enum alo_error error = alo_record_start(ALO_SOURCE_TOUCH);
+  if (error != ALO_OK) {
+    (void)alo_feel(ALO_FEEL_UNDONE);
+  }
   prv_show_note(data, prv_describe(error, pbl_i18n_noop("Recording")));
 }
 
 static void prv_handle_swipe(AloFaceData *data, bool up) {
   const enum alo_error error = up ? alo_mark(ALO_SOURCE_TOUCH) : alo_strike_that(ALO_SOURCE_TOUCH);
 
-  prv_feel(error == ALO_OK ? VibeEffect_Click : VibeEffect_Tick);
+  (void)alo_feel((up && error == ALO_OK) ? ALO_FEEL_MARKED : ALO_FEEL_UNDONE);
   prv_show_note(data, prv_describe(error, up ? pbl_i18n_noop("Marked") : pbl_i18n_noop("Struck")));
+}
+
+static void prv_tap_timeout(void *context) {
+  AloFaceData *data = context;
+
+  data->tap_timer = nullptr;
+  prv_handle_tap(data);
+}
+
+static void prv_tapped(AloFaceData *data) {
+  if (data->tap_timer != nullptr) {
+    // The second of two: the system marks the moment, from any watchface. Not a recording that
+    // starts and stops.
+    app_timer_cancel(data->tap_timer);
+    data->tap_timer = nullptr;
+    if (alo_captures()) {
+      prv_show_note(data, pbl_i18n_noop("Marked"));
+    }
+    return;
+  }
+  data->tap_timer = app_timer_register(DOUBLE_TAP_MS, prv_tap_timeout, data);
 }
 
 // Only gestures on a screen the wearer woke arrive here, and none while locked.
@@ -242,7 +209,7 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
   const int16_t dy = event->y - data->touch_y;
   if (abs(dx) <= TAP_MAX_MOVE && abs(dy) <= TAP_MAX_MOVE) {
     if (pbl_uptime_ms() - data->touch_ms <= TAP_MAX_MS) {
-      prv_handle_tap(data);
+      prv_tapped(data);
     }
   } else if (abs(dy) >= SWIPE_MIN_MOVE && abs(dy) > 2 * abs(dx)) {
     prv_handle_swipe(data, dy < 0);

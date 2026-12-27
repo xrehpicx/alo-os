@@ -177,7 +177,7 @@ static int16_t *s_mic_buffer;
 static size_t s_mic_buffer_len;
 
 bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *audio_buffer,
-                      size_t audio_buffer_len) {
+                      size_t audio_buffer_len, bool low_power) {
   if (s_mic_running) {
     return false;
   }

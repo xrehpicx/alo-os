@@ -42,8 +42,9 @@
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 
 #if defined(CONFIG_SERVICE_ALO) && !defined(CONFIG_NET_TLS)
-/* AES-GCM, for the frames of the alo GATT service. */
+/* AES-GCM, for the frames of the alo GATT service, and X25519, for its sessions. */
 #define MBEDTLS_GCM_C
+#define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 #endif
 
 #ifdef CONFIG_NET_PPP_CHAP

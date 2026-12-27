@@ -24,6 +24,7 @@ typedef enum {
   AloRowConnect, //!< Alone while there is no pairing.
   AloRowLock,
   AloRowGhost,
+  AloRowRaise,
   AloRowFaceMic,
   AloRowForget,
   AloRow_Count,
@@ -96,6 +97,9 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
         prv_show(pbl_i18n_noop("Open alo to turn it off"), RESOURCE_ID_GENERIC_WARNING_LARGE);
       }
       break;
+    case AloRowRaise:
+      alo_raise_set_enabled(!alo_raise_is_enabled());
+      break;
     case AloRowFaceMic:
       alo_watchface_mic_set_enabled(!alo_watchface_mic_is_enabled());
       break;
@@ -132,6 +136,10 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
     case AloRowGhost:
       title = pbl_i18n_noop("Ghost Mode");
       subtitle = alo_is_ghost() ? pbl_i18n_noop("On") : pbl_i18n_noop("Off");
+      break;
+    case AloRowRaise:
+      title = pbl_i18n_noop("Raise to Talk");
+      subtitle = alo_raise_is_enabled() ? pbl_i18n_noop("On") : pbl_i18n_noop("Off");
       break;
     case AloRowFaceMic:
       title = pbl_i18n_noop("Watchface Mic");

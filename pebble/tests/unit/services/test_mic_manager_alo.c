@@ -13,8 +13,11 @@
 #include <stubs_logging.h>
 
 static bool s_mic_running;
-bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len) {
+static bool s_low_power;
+bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len,
+                      bool low_power) {
   s_mic_running = true;
+  s_low_power = low_power;
   return true;
 }
 void mic_source_stop(void) {
@@ -41,6 +44,10 @@ bool alo_allows_recording(void) {
 }
 bool alo_watchface_mic_is_enabled(void) {
   return s_face_mic && alo_allows_recording();
+}
+static bool s_dot;
+bool alo_is_listening(void) {
+  return s_dot;
 }
 bool touch_session_is_engaged(void) {
   return s_engaged;
@@ -77,6 +84,7 @@ PBL_TEST_SETUP(mic_manager_alo) {
   s_banner_visible = false;
   s_locked = false;
   s_ghost = false;
+  s_dot = false;
   s_face_mic = false;
   s_engaged = false;
   s_watchface = false;
@@ -163,4 +171,70 @@ PBL_TEST(mic_manager_alo, watchface_needs_consent_and_a_hand) {
   s_ghost = false;
   s_locked = true;
   pbl_test_assert_eq(mic_manager_check_app(PebbleTask_App), MicManagerAppWatchface);
+}
+
+PBL_TEST(mic_manager_alo, ambient_needs_its_dot) {
+  pbl_test_assert(!prv_acquire(MicClientAloAmbient));
+  s_dot = true;
+  pbl_test_assert(prv_acquire(MicClientAloAmbient));
+  pbl_test_assert(s_low_power);
+  // The dot says so already.
+  pbl_test_assert(!s_banner_visible);
+  // The dot is gone: so is the microphone.
+  s_dot = false;
+  mic_manager_stop_forbidden();
+  pbl_test_assert(!s_mic_running);
+
+  s_dot = true;
+  s_locked = true;
+  pbl_test_assert(!prv_acquire(MicClientAloAmbient));
+  s_locked = false;
+  s_ghost = true;
+  pbl_test_assert(!prv_acquire(MicClientAloAmbient));
+}
+
+PBL_TEST(mic_manager_alo, lock_and_ghost_mode_take_it_from_ambient) {
+  s_dot = true;
+  pbl_test_assert(prv_acquire(MicClientAloAmbient));
+  s_locked = true;
+  mic_manager_stop_forbidden();
+  pbl_test_assert(!s_mic_running);
+  s_locked = false;
+  pbl_test_assert(prv_acquire(MicClientAloAmbient));
+  s_ghost = true;
+  mic_manager_stop_forbidden();
+  pbl_test_assert(!s_mic_running);
+}
+
+PBL_TEST(mic_manager_alo, ambient_gives_way_to_anyone) {
+  static const MicClient s_clients[] = {
+    MicClientVoiceDictation, MicClientAppStream, MicClientAppCapture, MicClientAlo
+  };
+
+  s_dot = true;
+  for (int i = 0; i < 4; i++) {
+    pbl_test_assert(prv_acquire(MicClientAloAmbient));
+    // It listens all day, which is no reason to call the microphone busy.
+    pbl_test_assert(!mic_manager_is_busy());
+    pbl_test_assert(prv_acquire(s_clients[i]));
+    pbl_test_assert_eq(s_preempted, i + 1);
+    pbl_test_assert(!s_low_power);
+    pbl_test_assert(mic_manager_is_busy());
+    // And takes it from nobody.
+    pbl_test_assert(!prv_acquire(MicClientAloAmbient));
+    pbl_test_assert_eq(mic_manager_get_owner(), s_clients[i]);
+    mic_manager_release(s_clients[i]);
+  }
+}
+
+PBL_TEST(mic_manager_alo, a_reservation_holds_against_ambient) {
+  s_dot = true;
+  pbl_test_assert(prv_acquire(MicClientAloAmbient));
+  pbl_test_assert(mic_manager_reserve(MicClientAppStream));
+  pbl_test_assert(!prv_acquire(MicClientAppCapture));
+  pbl_test_assert(prv_acquire(MicClientAppStream));
+  mic_manager_release(MicClientAppStream);
+  mic_manager_set_dictation_active(true);
+  pbl_test_assert(!prv_acquire(MicClientAloAmbient));
+  mic_manager_set_dictation_active(false);
 }

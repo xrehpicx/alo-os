@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "mic_source.h"
 
@@ -19,7 +20,8 @@ PBL_LOG_MODULE_DECLARE(service_mic_manager, CONFIG_SERVICE_MIC_MANAGER_LOG_LEVEL
 
 #define SAMPLES_PER_MS (MIC_MANAGER_SAMPLE_RATE / PBL_MSEC_PER_SEC)
 
-#define PERIOD_MS     20U
+//! Each period wakes the CPU up once.
+#define PERIOD_MS     CONFIG_SERVICE_MIC_MANAGER_PERIOD_MS
 #define PERIOD_FRAMES (MIC_MANAGER_SAMPLE_RATE * PERIOD_MS / PBL_MSEC_PER_SEC)
 #define PERIODS       2U
 
@@ -31,6 +33,7 @@ PBL_LOG_MODULE_DECLARE(service_mic_manager, CONFIG_SERVICE_MIC_MANAGER_LOG_LEVEL
 #define FIFO_BYTES(ms) ((ms) * SAMPLES_PER_MS * MIC_MANAGER_CHANNELS * sizeof(int16_t))
 
 static_assert(FIFO_MIN_MS <= FIFO_MS, "mic queue minimum exceeds its maximum");
+static_assert(FIFO_MIN_MS >= 2U * PERIOD_MS, "the mic queue must take two periods");
 
 #ifdef CONFIG_SCRATCH_HEAP_SHARED
 // Heap left for the Bluetooth packets that carry the audio
@@ -153,13 +156,14 @@ static void prv_free_locked(void) {
   s_src.fifo_storage = nullptr;
 }
 
-static bool prv_start_locked(void) {
+static bool prv_start_locked(bool low_power) {
   struct pbl_audio_stream stream = {
     .rate = MIC_MANAGER_SAMPLE_RATE,
     .channels = MIC_MANAGER_CHANNELS,
     .period_frames = PERIOD_FRAMES,
     .periods = PERIODS,
     .period_done = prv_period_done,
+    .low_power = low_power,
   };
   uint16_t fifo_size;
   int ret;
@@ -187,7 +191,8 @@ static bool prv_start_locked(void) {
   return true;
 }
 
-bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len) {
+bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len,
+                      bool low_power) {
   bool started;
 
   if (!s_src.initialized) {
@@ -205,7 +210,7 @@ bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, 
   s_src.context = context;
   s_src.buffer = buffer;
   s_src.buffer_len = buffer_len;
-  started = prv_start_locked();
+  started = prv_start_locked(low_power);
   pbl_mutex_unlock(&s_src.lock);
 
   return started;

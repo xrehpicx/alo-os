@@ -367,13 +367,13 @@ static void prv_notify_frozen(void) {
 }
 
 #ifdef CONFIG_SERVICE_ALO
-//! Whether the frame being sent, or sent last, has the recording bar.
-static bool s_frame_has_indicator;
+//! What the frame being sent, or sent last, has over it. A dot must not pass for the bar.
+static enum alo_indicator s_frame_indicator;
 
 //! Draws the recording bar over whatever this frame shows, so that nothing covers it.
 static void prv_draw_indicator(void) {
-  s_frame_has_indicator = alo_indicator_is_visible();
-  if (!s_frame_has_indicator) {
+  s_frame_indicator = alo_indicator_due();
+  if (s_frame_indicator == ALO_INDICATOR_NONE) {
     return;
   }
   GContext *ctx = system_ui_get_graphics_context();
@@ -382,7 +382,7 @@ static void prv_draw_indicator(void) {
   prev_state = ctx->draw_state;
   ctx->draw_state.clip_box = GRect(0, 0, PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT);
   ctx->draw_state.drawing_box = ctx->draw_state.clip_box;
-  alo_indicator_draw(ctx);
+  alo_indicator_draw(ctx, s_frame_indicator);
   ctx->draw_state = prev_state;
 }
 #endif
@@ -390,9 +390,9 @@ static void prv_draw_indicator(void) {
 PBL_T_STATIC void prv_handle_display_update_complete(bool success) {
 #ifdef CONFIG_SERVICE_ALO
   if (!success) {
-    s_frame_has_indicator = false;
-  } else if (s_frame_has_indicator && !compositor_display_update_in_progress()) {
-    alo_indicator_on_screen();
+    s_frame_indicator = ALO_INDICATOR_NONE;
+  } else if (s_frame_indicator != ALO_INDICATOR_NONE && !compositor_display_update_in_progress()) {
+    alo_indicator_on_screen(s_frame_indicator);
   }
 #endif
   if (!success) {

@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <stdint.h>
 
@@ -9,6 +10,9 @@
 #include <pebble/applib/ui/vibes.h>
 #include <pebble/apps/system_app_ids.h>
 #include <pebble/core/low_power.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/popups/alo_ui.h>
+#endif
 #include <pebble/process_management/app_manager.h>
 #include <pebble/services/battery/battery_curve.h>
 #include <pebble/services/notifications/do_not_disturb.h>
@@ -177,6 +181,11 @@ static void prv_display_plugged(void *data) {
   if (!do_not_disturb_is_active()) {
     vibes_short_pulse();
   }
+#ifdef CONFIG_SERVICE_ALO
+  if (alo_ui_nightstand_is_on()) {
+    return; // In the evening its page takes the place of this one.
+  }
+#endif
   battery_ui_display_plugged(charge_state->pct);
 }
 
@@ -185,6 +194,11 @@ static void prv_dismiss_plugged(void) {
 }
 
 static void prv_display_fully_charged(void *data) {
+#ifdef CONFIG_SERVICE_ALO
+  if (alo_ui_nightstand_is_on()) {
+    return;
+  }
+#endif
   battery_ui_display_fully_charged();
 }
 

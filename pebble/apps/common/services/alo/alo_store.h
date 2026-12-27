@@ -21,7 +21,7 @@ struct PBL_PACKED alo_store_state {
   uint8_t welcomed;      //!< The first boot prompt was shown.
   uint8_t watchface_mic; //!< The wearer lets watchfaces use the microphone.
   uint8_t gatt_revision; //!< Services the phone was told about, see alo_gatt.c.
-  uint8_t reserved;
+  uint8_t raise_off;     //!< Bringing the watch to the mouth records nothing.
   uint32_t lock_epoch;
   uint32_t next_event_id;
   uint8_t key[ALO_KEY_LEN];

@@ -67,22 +67,34 @@ PBL_TEST_SETUP(alo_session) {
 PBL_TEST_TEARDOWN(alo_session) {
 }
 
-static void prv_send(uint8_t opcode, const void *payload, size_t len, const uint8_t *key,
-                     bool locked) {
+static void prv_send_version(uint8_t version, uint8_t opcode, const void *payload, size_t len,
+                             const uint8_t *key, bool locked) {
   uint8_t frame[ALO_FRAME_MAX];
-  const size_t frame_len = alo_wire_put_clear(frame, sizeof(frame), opcode, payload, len);
+  const size_t frame_len = alo_wire_put_clear(frame, sizeof(frame), version, opcode, payload, len);
   alo_session_handle_clear(&s_watch, frame, frame_len, key, locked, &s_out);
 }
 
-static const uint8_t *prv_reply(uint8_t wanted, size_t wanted_len) {
+static void prv_send(uint8_t opcode, const void *payload, size_t len, const uint8_t *key,
+                     bool locked) {
+  prv_send_version(ALO_PROTO_V1, opcode, payload, len, key, locked);
+}
+
+static const uint8_t *prv_reply_version(uint8_t wanted_version, uint8_t wanted, size_t wanted_len) {
+  uint8_t version;
   uint8_t opcode;
   const uint8_t *payload;
   size_t len;
 
-  pbl_test_assert(alo_wire_get_clear(s_out.reply, s_out.reply_len, &opcode, &payload, &len));
+  pbl_test_assert(
+      alo_wire_get_clear(s_out.reply, s_out.reply_len, &version, &opcode, &payload, &len));
+  pbl_test_assert_eq(version, wanted_version);
   pbl_test_assert_eq(opcode, wanted);
   pbl_test_assert_eq(len, wanted_len);
   return payload;
+}
+
+static const uint8_t *prv_reply(uint8_t wanted, size_t wanted_len) {
+  return prv_reply_version(ALO_PROTO_V1, wanted, wanted_len);
 }
 
 static void prv_hash(const char *label, const struct alo_bytes *parts, size_t count,
@@ -322,7 +334,7 @@ PBL_TEST(alo_session, commands_in_the_clear_are_nothing) {
 }
 
 PBL_TEST(alo_session, other_versions_are_told) {
-  const uint8_t frame[] = {2, 0, ALO_OP_AUTH_HELLO};
+  const uint8_t frame[] = {3, 0, ALO_OP_AUTH_HELLO};
 
   alo_session_handle_clear(&s_watch, frame, sizeof(frame), s_key, false, &s_out);
   pbl_test_assert_eq(prv_reply(ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_VERSION);
@@ -335,7 +347,7 @@ static size_t prv_seal(uint8_t *frame, enum alo_channel channel, uint32_t counte
   const size_t len = strlen(text);
   uint8_t *data = &frame[ALO_SEALED_HEADER_LEN];
 
-  alo_wire_put_sealed_header(frame, counter);
+  alo_wire_put_sealed_header(frame, s_watch.version, counter);
   alo_wire_nonce(nonce, ALO_DIR_TO_WATCH, channel, counter);
   memcpy(data, text, len);
   pbl_test_assert(alo_crypto_seal(s_watch.to_watch, nonce, frame, ALO_SEALED_HEADER_LEN, data, len,
@@ -409,7 +421,207 @@ PBL_TEST(alo_session, reset_leaves_no_keys) {
   pbl_test_assert_mem_eq(s_watch.priv, s_zeros, sizeof(s_watch.priv));
 }
 
+// ---- Version 2 ----
+
+// From the Python client too, with 03 03... as the app's private key.
+static const uint8_t s_app_pub_v2[] = {0x5D, 0xFE, 0xDD, 0x3B, 0x6B, 0xD4, 0x7F, 0x6F,
+                                       0xA2, 0x8E, 0xE1, 0x5D, 0x96, 0x9D, 0x5B, 0xB0,
+                                       0xEA, 0x53, 0x77, 0x4D, 0x48, 0x8B, 0xDA, 0xF9,
+                                       0xDF, 0x1C, 0x6E, 0x01, 0x24, 0xB3, 0xEF, 0x22};
+static const uint8_t s_host_proof_v2[] = {0x87, 0xD4, 0x33, 0x37, 0x49, 0xE0, 0xEF, 0x8D,
+                                          0x11, 0xA9, 0xE7, 0x80, 0x8C, 0xCA, 0x48, 0x90};
+
+static void prv_hello_v2(const uint8_t pub[ALO_X25519_LEN]) {
+  uint8_t hello[ALO_NONCE_LEN + ALO_X25519_LEN];
+
+  for (size_t i = 0; i < ALO_NONCE_LEN; i++) {
+    hello[i] = (uint8_t)(0x10 + i);
+  }
+  memcpy(&hello[ALO_NONCE_LEN], pub, ALO_X25519_LEN);
+  // The nonce of the watch is 20..2F and its private key 30..4F. What follows only blinds.
+  s_counting = true;
+  s_next = 0x20;
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_HELLO, hello, sizeof(hello), s_key, false);
+}
+
+static void prv_open_v2(void) {
+  prv_hello_v2(s_app_pub_v2);
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_PROOF, s_host_proof_v2, sizeof(s_host_proof_v2), s_key,
+                   false);
+  pbl_test_assert_eq(s_out.event, ALO_SESSION_OPENED);
+  pbl_test_assert(alo_session_is_v2(&s_watch));
+}
+
+PBL_TEST(alo_session, v2_vectors) {
+  static const uint8_t s_watch_pub[] = {0x34, 0xE4, 0x2D, 0x4A, 0xF5, 0xEF, 0x94, 0xA0,
+                                        0x7A, 0x3A, 0x84, 0x20, 0x1B, 0x88, 0x9D, 0x4C,
+                                        0xD1, 0xA7, 0x43, 0xCB, 0x27, 0xB1, 0x1B, 0x6A,
+                                        0x10, 0x43, 0x8A, 0x8F, 0xEB, 0x8E, 0x58, 0x47};
+  static const uint8_t s_watch_proof[] = {0x8D, 0x46, 0xDA, 0x56, 0x11, 0xD7, 0x8C, 0x1D,
+                                          0xBB, 0xEB, 0x7C, 0x02, 0xEE, 0xAA, 0xC6, 0xF4};
+  static const uint8_t s_to_watch[] = {0x78, 0x66, 0x26, 0x63, 0x87, 0x15, 0xC4, 0x0A,
+                                       0xD5, 0x6B, 0xD2, 0x50, 0x48, 0x8B, 0x55, 0xC4};
+  static const uint8_t s_from_watch[] = {0xA9, 0xB5, 0xDD, 0x8B, 0x1F, 0xA9, 0x50, 0xBD,
+                                         0xB0, 0xF9, 0x11, 0x52, 0x07, 0x25, 0x8D, 0xA4};
+  uint8_t sealed_lock[] = {0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x08, 0x58, 0x54, 0x5F, 0xA4, 0x84,
+                           0xB7, 0x7F, 0xF4, 0x0D, 0x28, 0x2C, 0x4F, 0x74, 0x1B, 0x73, 0x17};
+  size_t len;
+  uint32_t counter;
+
+  prv_hello_v2(s_app_pub_v2);
+  const uint8_t *payload = prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_CHALLENGE,
+                                             ALO_NONCE_LEN + ALO_X25519_LEN + ALO_TAG_LEN);
+  pbl_test_assert_eq(payload[0], 0x20);
+  pbl_test_assert_mem_eq(&payload[ALO_NONCE_LEN], s_watch_pub, sizeof(s_watch_pub));
+  pbl_test_assert_mem_eq(&payload[ALO_NONCE_LEN + ALO_X25519_LEN], s_watch_proof,
+                         sizeof(s_watch_proof));
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_PROOF, s_host_proof_v2, sizeof(s_host_proof_v2), s_key,
+                   false);
+  pbl_test_assert_eq(s_out.event, ALO_SESSION_OPENED);
+  pbl_test_assert_mem_eq(s_watch.to_watch, s_to_watch, sizeof(s_to_watch));
+  pbl_test_assert_mem_eq(s_watch.from_watch, s_from_watch, sizeof(s_from_watch));
+
+  const uint8_t *plain = alo_session_open(&s_watch, ALO_CHANNEL_CONTROL, sealed_lock,
+                                          sizeof(sealed_lock), &len, &counter);
+  pbl_test_assert(plain != nullptr);
+  pbl_test_assert_eq(plain[0], ALO_OP_LOCK);
+}
+
+PBL_TEST(alo_session, v2_keys_are_new_each_time) {
+  uint8_t before[ALO_SESSION_KEY_LEN];
+  uint8_t pub[ALO_X25519_LEN];
+
+  prv_hello_v2(s_app_pub_v2);
+  memcpy(before, s_watch.next_to_watch, sizeof(before));
+  memcpy(pub, &s_out.reply[ALO_CLEAR_HEADER_LEN + ALO_NONCE_LEN], sizeof(pub));
+  // The same watch key and the same hello, but the watch made another key pair.
+  s_counting = false;
+  uint8_t hello[ALO_NONCE_LEN + ALO_X25519_LEN] = {};
+  memcpy(&hello[ALO_NONCE_LEN], s_app_pub_v2, ALO_X25519_LEN);
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_HELLO, hello, sizeof(hello), s_key, false);
+  pbl_test_assert(memcmp(before, s_watch.next_to_watch, sizeof(before)) != 0);
+  pbl_test_assert(memcmp(pub, &s_out.reply[ALO_CLEAR_HEADER_LEN + ALO_NONCE_LEN], sizeof(pub)) !=
+                  0);
+}
+
+PBL_TEST(alo_session, v2_needs_the_watch_key) {
+  uint8_t other[ALO_KEY_LEN] = {1};
+  uint8_t hello[ALO_NONCE_LEN + ALO_X25519_LEN] = {};
+
+  memcpy(&hello[ALO_NONCE_LEN], s_app_pub_v2, ALO_X25519_LEN);
+  s_counting = true;
+  s_next = 0x20;
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_HELLO, hello, sizeof(hello), other, false);
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_PROOF, s_host_proof_v2, sizeof(s_host_proof_v2), other,
+                   false);
+  pbl_test_assert_eq(prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_PROOF);
+  pbl_test_assert(!s_watch.open);
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_HELLO, hello, sizeof(hello), nullptr, false);
+  pbl_test_assert_eq(prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_FAIL, 1)[0],
+                     ALO_AUTH_FAIL_NOT_PAIRED);
+}
+
+PBL_TEST(alo_session, v2_refuses_keys_everybody_knows) {
+  // Points of small order: 0, 1 and p - 1, which lead to a secret of zeros.
+  static const uint8_t s_weak[][ALO_X25519_LEN] = {
+    {0},
+    {1},
+    {0xEC, [1 ... 30] = 0xFF, [31] = 0x7F},
+  };
+  uint8_t hello[ALO_NONCE_LEN + ALO_X25519_LEN] = {};
+
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(s_weak); i++) {
+    memcpy(&hello[ALO_NONCE_LEN], s_weak[i], ALO_X25519_LEN);
+    prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_HELLO, hello, sizeof(hello), s_key, false);
+    pbl_test_assert_eq(prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_FAIL, 1)[0],
+                       ALO_AUTH_FAIL_PROOF);
+    pbl_test_assert_eq(s_watch.challenged, 0);
+  }
+}
+
+PBL_TEST(alo_session, versions_do_not_mix) {
+  uint8_t frame[64];
+  size_t len;
+  uint32_t counter;
+
+  // A proof in the other version answers no challenge.
+  prv_hello_v2(s_app_pub_v2);
+  prv_send(ALO_OP_AUTH_PROOF, s_host_proof_v2, sizeof(s_host_proof_v2), s_key, false);
+  pbl_test_assert_eq(prv_reply(ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_PROOF);
+  prv_hello();
+  prv_send_version(ALO_PROTO_V2, ALO_OP_AUTH_PROOF, s_host_proof, sizeof(s_host_proof), s_key,
+                   false);
+  pbl_test_assert_eq(prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_PROOF);
+  // Nor does a hello of the wrong size for its version.
+  prv_send(ALO_OP_AUTH_HELLO, s_app_pub_v2, sizeof(s_app_pub_v2), s_key, false);
+  pbl_test_assert_eq(prv_reply(ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_PROOF);
+
+  // Version 1 still opens a session of version 1, whose frames carry a 1.
+  prv_open();
+  pbl_test_assert_eq(s_watch.version, ALO_PROTO_V1);
+  pbl_test_assert(!alo_session_is_v2(&s_watch));
+  const size_t frame_len = prv_seal(frame, ALO_CHANNEL_CONTROL, 1, "x");
+  pbl_test_assert_eq(frame[0], ALO_PROTO_V1);
+  frame[0] = ALO_PROTO_V2;
+  pbl_test_assert(
+      alo_session_open(&s_watch, ALO_CHANNEL_CONTROL, frame, frame_len, &len, &counter) == nullptr);
+
+  prv_open_v2();
+  (void)alo_session_seal(&s_watch, ALO_CHANNEL_CONTROL, frame, 1);
+  pbl_test_assert_eq(frame[0], ALO_PROTO_V2);
+}
+
+PBL_TEST(alo_session, v2_pairing_is_version_1) {
+  prv_send_version(ALO_PROTO_V2, ALO_OP_PAIR_START, s_app.pub, sizeof(s_app.pub), nullptr, false);
+  pbl_test_assert_eq(prv_reply(ALO_OP_PAIR_ABORT, 1)[0], ALO_PAIR_ABORT_VERSION);
+}
+
+PBL_TEST(alo_session, strangers_cannot_keep_the_watch_busy) {
+  for (int i = 0; i < 8; i++) {
+    prv_hello_v2(s_app_pub_v2);
+    (void)prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_CHALLENGE,
+                            ALO_NONCE_LEN + ALO_X25519_LEN + ALO_TAG_LEN);
+  }
+  prv_hello_v2(s_app_pub_v2);
+  pbl_test_assert_eq(prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_WAIT);
+  // Until the link is lost.
+  alo_session_reset(&s_watch);
+  prv_open_v2();
+  pbl_test_assert_eq(s_watch.hellos, 0);
+}
+
+PBL_TEST(alo_session, v2_leaves_no_keys) {
+  static const uint8_t s_zeros[ALO_KEY_LEN];
+
+  prv_hello_v2(s_app_pub_v2);
+  s_rng_error = -5;
+  prv_hello_v2(s_app_pub_v2);
+  pbl_test_assert_eq(prv_reply_version(ALO_PROTO_V2, ALO_OP_AUTH_FAIL, 1)[0], ALO_AUTH_FAIL_PROOF);
+  pbl_test_assert_mem_eq(s_watch.next_to_watch, s_zeros, sizeof(s_watch.next_to_watch));
+  pbl_test_assert_mem_eq(s_watch.next_proof, s_zeros, sizeof(s_watch.next_proof));
+}
+
 // ---- Primitives ----
+
+PBL_TEST(alo_session, x25519) {
+  // RFC 7748, section 5.2, the first vector.
+  static const uint8_t s_scalar[] = {0xA5, 0x46, 0xE3, 0x6B, 0xF0, 0x52, 0x7C, 0x9D,
+                                     0x3B, 0x16, 0x15, 0x4B, 0x82, 0x46, 0x5E, 0xDD,
+                                     0x62, 0x14, 0x4C, 0x0A, 0xC1, 0xFC, 0x5A, 0x18,
+                                     0x50, 0x6A, 0x22, 0x44, 0xBA, 0x44, 0x9A, 0xC4};
+  static const uint8_t s_point[] = {0xE6, 0xDB, 0x68, 0x67, 0x58, 0x30, 0x30, 0xDB,
+                                    0x35, 0x94, 0xC1, 0xA4, 0x24, 0xB1, 0x5F, 0x7C,
+                                    0x72, 0x66, 0x24, 0xEC, 0x26, 0xB3, 0x35, 0x3B,
+                                    0x10, 0xA9, 0x03, 0xA6, 0xD0, 0xAB, 0x1C, 0x4C};
+  static const uint8_t s_product[] = {0xC3, 0xDA, 0x55, 0x37, 0x9D, 0xE9, 0xC6, 0x90,
+                                      0x8E, 0x94, 0xEA, 0x4D, 0xF2, 0x8D, 0x08, 0x4F,
+                                      0x32, 0xEC, 0xCF, 0x03, 0x49, 0x1C, 0x71, 0xF7,
+                                      0x54, 0xB4, 0x07, 0x55, 0x77, 0xA2, 0x85, 0x52};
+  uint8_t out[ALO_X25519_LEN];
+
+  pbl_test_assert(alo_crypto_x25519_shared(s_scalar, s_point, out));
+  pbl_test_assert_mem_eq(out, s_product, sizeof(out));
+}
 
 PBL_TEST(alo_session, hmac_long_keys) {
   // RFC 4231, test case 6.

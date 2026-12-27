@@ -86,7 +86,7 @@ static int prv_set_discovery_fields(void) {
   // the alo service needs 18.
   const uint8_t alo_beacon[] = {
     PBL_BT_PPS_UUID_16BIT & 0xFF, PBL_BT_PPS_UUID_16BIT >> 8, ALO_BEACON_MAGIC_0,
-    ALO_BEACON_MAGIC_1,           ALO_PROTO_VERSION,          alo_can_pair() ? 0x01 : 0x00,
+    ALO_BEACON_MAGIC_1,           ALO_PROTO_OLDEST,           alo_can_pair() ? 0x01 : 0x00,
   };
 #endif
   const struct ble_hs_adv_fields rsp_fields = {

@@ -7,6 +7,7 @@ config SERVICE_ALO
                SERVICE_MIC_MANAGER && SERVICE_VOICE && SERVICE_NOTIFICATIONS && \
                SERVICE_SERVICES_NORMAL
     default y
+    select LIBFVAD
     help
       The direct, encrypted link to the alo app over a GATT service of its
       own, with its Privacy Lock, Ghost Mode, marks and recordings. See
@@ -21,12 +22,22 @@ config SERVICE_ALO_WELCOME
       Show once, after installing, how to connect the alo app. The
       integration tests turn it off, as they start from an empty flash.
 
+config SERVICE_ALO_LISTEN
+    bool "Listen while Ambient is on"
+    default y
+    help
+      Listen for speech a tenth of each second while the alo app has Ambient
+      on and asks for it, and send what is said. A dot is on the screen for
+      as long, and a Privacy Lock, Ghost Mode or taking the watch off ends
+      it. Without it, the watch only records what the wearer starts.
+
 config SERVICE_ALO_TEST_RESET
-    bool "Console command that forgets everything"
+    bool "Console commands that forget everything and play sensors"
     depends on SHELL
     help
-      For the integration tests, which start each from an unpaired watch. It
-      is a way around the Privacy Lock: never for a watch in use.
+      For the integration tests, which start each from an unpaired watch, and
+      whose emulator has neither gestures on the glass nor a wrist. They are
+      a way around the Privacy Lock: never for a watch in use.
 
 module = SERVICE_ALO
 module-str = alo

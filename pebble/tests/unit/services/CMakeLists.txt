@@ -199,6 +199,15 @@ pebble_unit_test(test_phone_call
     pebble/apps/common/services/phone_call/service.c
 )
 
+# The same tests, and what the alo app is told of a call.
+pebble_unit_test(test_phone_call_alo
+  SOURCE test_phone_call.c
+  SOURCES
+    pebble/apps/common/services/phone_call/service.c
+  DEFINES
+    CONFIG_SERVICE_ALO=1
+)
+
 pebble_unit_test(test_phone_call_handsfree
   SOURCES
     pebble/apps/common/services/phone_call/service.c
@@ -814,6 +823,7 @@ pebble_unit_test(test_mic_source
   SOURCES
     pebble/apps/common/services/mic_manager/mic_source.c
   DEFINES
+    CONFIG_SERVICE_MIC_MANAGER_PERIOD_MS=20
     CONFIG_SERVICE_MIC_MANAGER_QUEUE_MAX_MS=320
     CONFIG_SERVICE_MIC_MANAGER_QUEUE_MIN_MS=128
 )

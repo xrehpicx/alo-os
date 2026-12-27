@@ -149,6 +149,50 @@ bool alo_crypto_ecdh_shared(const uint8_t priv[ALO_KEY_LEN], const uint8_t peer[
   return ok;
 }
 
+//! Multiplies the point with the X coordinate `x`, or the base point without one.
+static bool prv_x25519(const uint8_t priv[ALO_X25519_LEN], const uint8_t *x,
+                       uint8_t out[ALO_X25519_LEN]) {
+  static const uint8_t s_zero[ALO_X25519_LEN];
+  uint8_t scalar[ALO_X25519_LEN];
+  mbedtls_ecp_group group;
+  mbedtls_mpi d;
+  mbedtls_ecp_point p;
+  mbedtls_ecp_point q;
+  size_t len = 0;
+
+  memcpy(scalar, priv, sizeof(scalar));
+  scalar[0] &= 0xF8;
+  scalar[31] = (uint8_t)((scalar[31] & 0x7F) | 0x40);
+
+  mbedtls_ecp_group_init(&group);
+  mbedtls_mpi_init(&d);
+  mbedtls_ecp_point_init(&p);
+  mbedtls_ecp_point_init(&q);
+  bool ok = mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_CURVE25519) == 0 &&
+            mbedtls_mpi_read_binary_le(&d, scalar, sizeof(scalar)) == 0;
+  // Reading the point also drops the top bit, and the multiplication refuses those of small order.
+  ok = ok && (x == nullptr || mbedtls_ecp_point_read_binary(&group, &p, x, ALO_X25519_LEN) == 0) &&
+       mbedtls_ecp_mul(&group, &q, &d, (x == nullptr) ? &group.G : &p, prv_rng, nullptr) == 0 &&
+       mbedtls_ecp_point_write_binary(&group, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &len, out,
+                                      ALO_X25519_LEN) == 0 &&
+       len == ALO_X25519_LEN && !alo_crypto_equal(out, s_zero, sizeof(s_zero));
+  mbedtls_ecp_point_free(&q);
+  mbedtls_ecp_point_free(&p);
+  mbedtls_mpi_free(&d);
+  mbedtls_ecp_group_free(&group);
+  alo_crypto_wipe(scalar, sizeof(scalar));
+  return ok;
+}
+
+bool alo_crypto_x25519_keypair(uint8_t priv[ALO_X25519_LEN], uint8_t pub[ALO_X25519_LEN]) {
+  return alo_crypto_random(priv, ALO_X25519_LEN) && prv_x25519(priv, nullptr, pub);
+}
+
+bool alo_crypto_x25519_shared(const uint8_t priv[ALO_X25519_LEN],
+                              const uint8_t peer[ALO_X25519_LEN], uint8_t shared[ALO_X25519_LEN]) {
+  return prv_x25519(priv, peer, shared);
+}
+
 bool alo_crypto_seal(const uint8_t key[ALO_SESSION_KEY_LEN], const uint8_t nonce[ALO_GCM_NONCE_LEN],
                      const uint8_t *aad, size_t aad_len, uint8_t *data, size_t len,
                      uint8_t tag[ALO_TAG_LEN]) {

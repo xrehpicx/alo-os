@@ -1,11 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Raj Sharma */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-//! The screens of the alo service: the pairing prompt, the first boot prompt and the recording bar.
+//! The screens of the alo service: the pairing prompt, the first boot prompt, the notes, the calm
+//! pages, and the recording bar with its little brother, the listening dot.
 
 #ifdef CONFIG_SERVICE_ALO
 
 #include <stdio.h>
+#include <string.h>
 
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/malloc.h>
@@ -18,11 +20,16 @@
 #include <pebble/graphics/text/text.h>
 #include <pebble/graphics/ui/window_private.h>
 #include <pebble/graphics/ui/window_stack.h>
+#include <pebble/popups/alo_ring.h>
 #include <pebble/popups/alo_ui.h>
 #include <pebble/services/alo/alo.h>
 #include <pebble/services/alo/alo_indicator.h>
+#include <pebble/services/clock.h>
 #include <pebble/services/compositor/compositor.h>
+#include <pebble/services/evented_timer.h>
 #include <pebble/services/light.h>
+#include <pebble/services/tick_timer.h>
+#include <pebble/services/time.h>
 #include <pebble/ui/dialogs/simple_dialog.h>
 #include <pebble/ui/modals/modal_manager.h>
 #include <pebble/ui/ui.h>
@@ -136,11 +143,11 @@ void alo_ui_show_pairing(void *data) {
   light_enable_interaction();
 }
 
-static void prv_show_dialog(const char *text, uint32_t icon, uint32_t timeout_ms) {
+static Dialog *prv_show_dialog(const char *text, uint32_t icon, uint32_t timeout_ms) {
   SimpleDialog *simple_dialog = simple_dialog_create(WINDOW_NAME("alo"));
 
   if (simple_dialog == nullptr) {
-    return;
+    return nullptr;
   }
   Dialog *dialog = simple_dialog_get_dialog(simple_dialog);
   dialog_set_text(dialog, pbl_i18n_get(text, dialog));
@@ -149,6 +156,7 @@ static void prv_show_dialog(const char *text, uint32_t icon, uint32_t timeout_ms
   dialog_set_timeout(dialog, timeout_ms);
   simple_dialog_push(simple_dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
   pbl_i18n_free_all(dialog);
+  return dialog;
 }
 
 void alo_ui_pairing_ended(void *success) {
@@ -158,8 +166,8 @@ void alo_ui_pairing_ended(void *success) {
   }
   if (success != nullptr) {
     vibes_short_pulse();
-    prv_show_dialog(pbl_i18n_noop("Connected to alo"), RESOURCE_ID_GENERIC_CONFIRMATION_LARGE,
-                    1500);
+    (void)prv_show_dialog(pbl_i18n_noop("Connected to alo"), RESOURCE_ID_GENERIC_CONFIRMATION_LARGE,
+                          1500);
   }
 }
 
@@ -167,14 +175,190 @@ void alo_ui_pairing_ended(void *success) {
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void alo_ui_show_welcome(void *unused) {
-  prv_show_dialog(pbl_i18n_noop("Open alo on iPhone to connect"),
-                  RESOURCE_ID_GENERIC_CONFIRMATION_LARGE, 8000);
+  (void)prv_show_dialog(pbl_i18n_noop("Open alo on iPhone to connect"),
+                        RESOURCE_ID_GENERIC_CONFIRMATION_LARGE, 8000);
 }
 
-// Recording bar
+// Notes
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+#ifdef CONFIG_SERVICE_ALO_TEST_RESET
+static uint32_t s_notes_shown;
+
+uint32_t alo_ui_notes_shown(void) {
+  return s_notes_shown;
+}
+#endif
+
+void alo_ui_show_note(void *data) {
+  static const struct {
+    const char *text;
+    uint32_t icon;
+  } s_notes[] = {
+    [ALO_NOTE_MARKED] = {pbl_i18n_noop("Marked"), RESOURCE_ID_GENERIC_CONFIRMATION_LARGE},
+    [ALO_NOTE_STRUCK] = {pbl_i18n_noop("Struck"), RESOURCE_ID_GENERIC_CONFIRMATION_LARGE},
+    [ALO_NOTE_PAUSING] = {pbl_i18n_noop("Asking alo..."), RESOURCE_ID_GENERIC_QUESTION_LARGE},
+    [ALO_NOTE_PAUSED] = {pbl_i18n_noop("Paused"), RESOURCE_ID_GENERIC_CONFIRMATION_LARGE},
+    [ALO_NOTE_NOT_PAUSED] = {pbl_i18n_noop("Not paused"), RESOURCE_ID_GENERIC_WARNING_LARGE},
+    [ALO_NOTE_OPEN_ALO] = {pbl_i18n_noop("iPhone not paused"), RESOURCE_ID_GENERIC_WARNING_LARGE},
+    [ALO_NOTE_UPDATE_ALO] =
+        {pbl_i18n_noop("Update alo on iPhone"), RESOURCE_ID_GENERIC_WARNING_LARGE},
+    [ALO_NOTE_LEFT_PHONE] = {pbl_i18n_noop("Left your phone?"), RESOURCE_ID_GENERIC_WARNING_LARGE},
+  };
+  static Dialog *s_dialog;
+  const enum alo_note note = (enum alo_note)(uintptr_t)data;
+
+#ifdef CONFIG_SERVICE_ALO_TEST_RESET
+  s_notes_shown = ((s_notes_shown & ~15U) + 16U) | (uint32_t)note;
+#endif
+  // The last word replaces the one before: "Asking" must not outlive its answer.
+  if (s_dialog != nullptr &&
+      window_stack_contains_window(modal_manager_get_window_stack(ModalPriorityGeneric),
+                                   &s_dialog->window)) {
+    window_stack_remove(&s_dialog->window, false /* animated */);
+  }
+  s_dialog = prv_show_dialog(s_notes[note].text, s_notes[note].icon,
+                             note == ALO_NOTE_PAUSING ? 9000 : 1500);
+}
+
+// Nightstand and first light
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+#define FIRST_LIGHT_MS 12000
+
+typedef struct CalmPage {
+  Window window;
+  struct pbl_wire_subscriber alo_subscriber;
+  struct pbl_wire_subscriber tick_subscriber;
+  EventedTimerID timer;
+  enum alo_line_page page;
+} CalmPage;
+
+static CalmPage *s_pages[ALO_NUM_LINES];
+
+static void prv_page_update(Layer *layer, GContext *ctx) {
+  CalmPage *page = window_get_user_data(layer_get_window(layer));
+  const GRect bounds = DISPLAY_RECT;
+  const int16_t middle = PBL_DISPLAY_HEIGHT / 2;
+  char line[ALO_LINE_MAX_LEN + 1];
+  char time_text[8];
+  struct pbl_tm now;
+
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, &bounds);
+  if (page->page == ALO_LINE_NIGHTSTAND) {
+    alo_ring_draw_closed(ctx, &bounds);
+  }
+  // Asked for with each frame: locked, or unknown whether it is, there is no line.
+  const bool has_line = alo_get_line(page->page, line);
+
+  clock_get_time_tm(&now);
+  pbl_strftime_r(time_text, sizeof(time_text), clock_is_24h_style() ? "%H:%M" : "%l:%M", &now);
+  graphics_context_set_text_color(ctx, GColorLightGray);
+  graphics_draw_text(ctx, (time_text[0] == ' ') ? &time_text[1] : time_text,
+                     fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS),
+                     GRect(0, has_line ? middle - 56 : middle - 20, bounds.size.w, 40),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, nullptr);
+  if (has_line) {
+    const int16_t margin = PBL_IF_ROUND_ELSE(38, 30);
+    graphics_context_set_text_color(ctx, GColorWhite);
+    graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                       GRect(margin, middle - 14, bounds.size.w - (2 * margin), 84),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, nullptr);
+  }
+  memset(line, 0, sizeof(line));
+}
+
+static void prv_page_changed(void *data, void *context) {
+  CalmPage *page = context;
+  char line[ALO_LINE_MAX_LEN + 1];
+
+  // The first light is nothing but its line.
+  if (page->page == ALO_LINE_FIRST_LIGHT && !alo_get_line(page->page, line)) {
+    window_stack_remove(&page->window, true /* animated */);
+    return;
+  }
+  memset(line, 0, sizeof(line));
+  layer_mark_dirty(&page->window.layer);
+}
+
+static void prv_page_timeout(void *context) {
+  CalmPage *page = context;
+
+  page->timer = EVENTED_TIMER_INVALID_ID;
+  window_stack_remove(&page->window, true /* animated */);
+}
+
+static void prv_page_unload(Window *window) {
+  CalmPage *page = window_get_user_data(window);
+
+  pbl_wire_unsubscribe(&page->alo_subscriber);
+  pbl_wire_unsubscribe(&page->tick_subscriber);
+  if (page->timer != EVENTED_TIMER_INVALID_ID) {
+    evented_timer_cancel(page->timer);
+  }
+  s_pages[page->page] = nullptr;
+  pbl_free(page);
+}
+
+static void prv_show_page(enum alo_line_page which, uint32_t timeout_ms) {
+  if (s_pages[which] != nullptr) {
+    return;
+  }
+  CalmPage *page = pbl_zalloc(sizeof(*page));
+  if (page == nullptr) {
+    return;
+  }
+  s_pages[which] = page;
+  page->page = which;
+  page->timer = EVENTED_TIMER_INVALID_ID;
+  window_init(&page->window, WINDOW_NAME("alo page"));
+  window_set_user_data(&page->window, page);
+  window_set_background_color(&page->window, GColorBlack);
+  layer_set_update_proc(&page->window.layer, prv_page_update);
+  window_set_window_handlers(&page->window, &(WindowHandlers){.unload = prv_page_unload});
+  page->alo_subscriber =
+      (struct pbl_wire_subscriber){.chan = &alo_chan, .fn = prv_page_changed, .context = page};
+  page->tick_subscriber = (struct pbl_wire_subscriber){
+    .chan = &tick_timer_chan,
+    .fn = prv_page_changed,
+    .context = page
+  };
+  pbl_wire_subscribe(&page->alo_subscriber);
+  pbl_wire_subscribe(&page->tick_subscriber);
+  if (timeout_ms > 0) {
+    page->timer = evented_timer_register(timeout_ms, false /* repeating */, prv_page_timeout, page);
+  }
+  // Below notifications and alarms. Any button takes it away.
+  modal_window_push(&page->window, ModalPriorityGeneric, true /* animated */);
+}
+
+void alo_ui_nightstand(void *on) {
+  if (on != nullptr) {
+    prv_show_page(ALO_LINE_NIGHTSTAND, 0);
+  } else if (s_pages[ALO_LINE_NIGHTSTAND] != nullptr) {
+    window_stack_remove(&s_pages[ALO_LINE_NIGHTSTAND]->window, true /* animated */);
+  }
+}
+
+bool alo_ui_nightstand_is_on(void) {
+  return s_pages[ALO_LINE_NIGHTSTAND] != nullptr;
+}
+
+void alo_ui_first_light(void *unused) {
+  char line[ALO_LINE_MAX_LEN + 1];
+
+  if (alo_get_line(ALO_LINE_FIRST_LIGHT, line)) {
+    prv_show_page(ALO_LINE_FIRST_LIGHT, FIRST_LIGHT_MS);
+  }
+  memset(line, 0, sizeof(line));
+}
+
+// Recording bar and listening dot
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #define BAR_HEIGHT PBL_IF_ROUND_ELSE(44, 30)
+#define DOT_RADIUS 4
 
 void alo_ui_recording_changed(void *unused) {
   // Whatever is on the screen: the bar comes or goes with the next frame.
@@ -184,11 +368,25 @@ void alo_ui_recording_changed(void *unused) {
   compositor_redraw();
 }
 
-bool alo_indicator_is_visible(void) {
-  return alo_is_recording();
+enum alo_indicator alo_indicator_due(void) {
+  return alo_is_recording()   ? ALO_INDICATOR_BAR
+         : alo_is_listening() ? ALO_INDICATOR_DOT
+                              : ALO_INDICATOR_NONE;
 }
 
-void alo_indicator_draw(GContext *ctx) {
+//! At the top, in the middle on the round watch. A black ring keeps it visible on any color.
+static void prv_draw_dot(GContext *ctx) {
+  const GPoint center =
+      PBL_IF_ROUND_ELSE(GPoint(PBL_DISPLAY_WIDTH / 2, 30), GPoint(PBL_DISPLAY_WIDTH - 12, 12));
+
+  graphics_context_set_antialiased(ctx, true);
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_circle(ctx, center, DOT_RADIUS + 3);
+  graphics_context_set_fill_color(ctx, GColorRed);
+  graphics_fill_circle(ctx, center, DOT_RADIUS);
+}
+
+static void prv_draw_bar(GContext *ctx) {
   static const char s_text[] = "REC";
   const GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
   const int16_t text_width = 40;
@@ -206,6 +404,14 @@ void alo_indicator_draw(GContext *ctx) {
   graphics_draw_text(ctx, s_text, font,
                      GRect(left + (2 * dot_radius) + 6, text_top, text_width, 28),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, nullptr);
+}
+
+void alo_indicator_draw(GContext *ctx, enum alo_indicator which) {
+  if (which == ALO_INDICATOR_BAR) {
+    prv_draw_bar(ctx);
+  } else if (which == ALO_INDICATOR_DOT) {
+    prv_draw_dot(ctx);
+  }
 }
 
 #endif // CONFIG_SERVICE_ALO

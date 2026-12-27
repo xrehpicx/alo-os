@@ -11,7 +11,6 @@
 #include <pebble/applib/app_exit_reason.h>
 #include <pebble/process_management/pebble_process_md.h>
 #include <pebble/services/alo/alo.h>
-#include <pebble/services/vibe_pattern.h>
 #include <pebble/ui/dialogs/simple_dialog.h>
 #include <resource/resource_ids.auto.h>
 
@@ -30,6 +29,8 @@ static const char *prv_describe(enum alo_error error, const char *done) {
       return pbl_i18n_noop("Open alo on iPhone");
     case ALO_ERR_MIC:
       return pbl_i18n_noop("Mic is busy");
+    case ALO_ERR_OLD_APP:
+      return pbl_i18n_noop("Update alo on iPhone");
     default:
       return pbl_i18n_noop("Try again");
   }
@@ -39,8 +40,9 @@ static void prv_finish(enum alo_error error, const char *done) {
   SimpleDialog *simple_dialog = simple_dialog_create(WINDOW_NAME("alo action"));
   Dialog *dialog = simple_dialog_get_dialog(simple_dialog);
 
-  (void)vibe_pattern_enqueue_effect(error == ALO_OK ? VibeEffect_Click : VibeEffect_Tick, 100);
-  vibe_pattern_trigger_start();
+  if (error != ALO_OK) {
+    (void)alo_feel(ALO_FEEL_UNDONE);
+  }
   dialog_set_text(dialog, pbl_i18n_get(prv_describe(error, done), dialog));
   dialog_set_icon(dialog, error == ALO_OK ? RESOURCE_ID_GENERIC_CONFIRMATION_LARGE
                                           : RESOURCE_ID_GENERIC_WARNING_LARGE);
@@ -55,18 +57,30 @@ static void prv_finish(enum alo_error error, const char *done) {
 static void prv_record_main(void) {
   if (alo_is_recording()) {
     alo_record_stop(ALO_RECORD_REASON_USER);
+    (void)alo_feel(ALO_FEEL_PAUSED);
     prv_finish(ALO_OK, pbl_i18n_noop("Stopped"));
   } else {
-    prv_finish(alo_record_start(), pbl_i18n_noop("Recording"));
+    // The click comes with the recording itself.
+    prv_finish(alo_record_start(ALO_SOURCE_BUTTON), pbl_i18n_noop("Recording"));
   }
 }
 
 static void prv_mark_main(void) {
-  prv_finish(alo_mark(ALO_SOURCE_BUTTON), pbl_i18n_noop("Marked"));
+  const enum alo_error error = alo_mark(ALO_SOURCE_BUTTON);
+
+  if (error == ALO_OK) {
+    (void)alo_feel(ALO_FEEL_MARKED);
+  }
+  prv_finish(error, pbl_i18n_noop("Marked"));
 }
 
 static void prv_lock_main(void) {
-  prv_finish(alo_lock(), pbl_i18n_noop("Locked"));
+  const enum alo_error error = alo_lock();
+
+  if (error == ALO_OK) {
+    (void)alo_feel(ALO_FEEL_PAUSED);
+  }
+  prv_finish(error, pbl_i18n_noop("Locked"));
 }
 
 const PebbleProcessMd *alo_record_get_app_info(void) {

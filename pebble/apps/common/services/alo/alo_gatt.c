@@ -15,6 +15,7 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
+#include <pbl/util/math.h>
 
 #include <host/ble_gap.h>
 #include <host/ble_gatt.h>
@@ -206,15 +207,23 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
   if (s_is_guest || event->disconnect.conn.sec_state.encrypted) {
     s_phone_turn_until_ms = pbl_uptime_ms() + GUEST_WAIT_MS;
   }
+  // Out of range, that is. A phone that turned Bluetooth off, or a watch that did, said goodbye.
+  const bool left_behind = event->disconnect.conn.sec_state.encrypted &&
+                           event->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO);
   s_is_guest = false;
   pbl_delayed_work_cancel(&s_guest_work);
-  alo__handle_disconnected();
+  alo__handle_disconnected(left_behind);
 }
 
 static int prv_gap_event(struct ble_gap_event *event, void *arg) {
   switch (event->type) {
     case BLE_GAP_EVENT_DISCONNECT:
       prv_handle_disconnect(event);
+      break;
+    case BLE_GAP_EVENT_ENC_CHANGE:
+      if (event->enc_change.status == 0) {
+        alo_sense_link(true, false);
+      }
       break;
     case BLE_GAP_EVENT_SUBSCRIBE:
       // Also when the subscription of a bonded phone is restored.
@@ -250,6 +259,13 @@ static int prv_add(void) {
 }
 
 PBL_BT_GATTS_SERVICE_DEFINE(alo, 90, prv_add);
+
+size_t alo_gatt_max_frame(void) {
+  const uint16_t conn_handle = bt_link_get_conn_handle();
+  const uint16_t mtu = (conn_handle == BLE_HS_CONN_HANDLE_NONE) ? 0 : ble_att_mtu(conn_handle);
+
+  return PBL_CLAMP((size_t)mtu, (size_t)ALO_MIN_MTU, (size_t)ALO_FRAME_MAX + 3U) - 3U;
+}
 
 int alo_gatt_notify(enum alo_channel channel, const uint8_t *frame, size_t len) {
   const uint16_t conn_handle = bt_link_get_conn_handle();

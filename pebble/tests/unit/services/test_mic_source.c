@@ -227,7 +227,7 @@ PBL_TEST(mic_source, before_any_start_stop_does_nothing) {
 }
 
 PBL_TEST(mic_source, start_streams_the_mic) {
-  pbl_test_assert(mic_source_start(prv_handler, &s_context, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, &s_context, s_frame, FRAME_LEN, false));
 
   pbl_test_assert_eq(s_start_count, 1);
   pbl_test_assert_eq(s_stream.rate, 16000);
@@ -241,14 +241,22 @@ PBL_TEST(mic_source, start_streams_the_mic) {
   pbl_test_assert_eq(s_last_malloc_size, FIFO_MAX_BYTES);
 }
 
+PBL_TEST(mic_source, low_power_reaches_the_driver) {
+  pbl_test_assert(mic_source_start(prv_handler, &s_context, s_frame, FRAME_LEN, false));
+  pbl_test_assert(!s_stream.low_power);
+  mic_source_stop();
+  pbl_test_assert(mic_source_start(prv_handler, &s_context, s_frame, FRAME_LEN, true));
+  pbl_test_assert(s_stream.low_power);
+}
+
 PBL_TEST(mic_source, second_start_is_refused) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
-  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
+  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_start_count, 1);
 }
 
 PBL_TEST(mic_source, periods_reach_the_handler_in_frames) {
-  pbl_test_assert(mic_source_start(prv_handler, &s_context, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, &s_context, s_frame, FRAME_LEN, false));
 
   prv_capture_period();
   // The device gets its period back right away.
@@ -274,7 +282,7 @@ PBL_TEST(mic_source, periods_reach_the_handler_in_frames) {
 
 PBL_TEST(mic_source, frames_longer_than_a_period_wait_for_enough) {
   s_frame_len = 3 * FRAME_LEN;
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, s_frame_len));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, s_frame_len, false));
 
   prv_capture_period();
   pbl_test_assert_eq(s_work_count, 0);
@@ -290,7 +298,7 @@ PBL_TEST(mic_source, frames_longer_than_a_period_wait_for_enough) {
 }
 
 PBL_TEST(mic_source, one_dispatch_at_a_time) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   prv_capture_period();
   prv_capture_period();
@@ -303,7 +311,7 @@ PBL_TEST(mic_source, one_dispatch_at_a_time) {
 }
 
 PBL_TEST(mic_source, long_backlogs_are_taken_in_batches) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   // 20 frames waiting.
   for (int i = 0; i < 10; i++) {
@@ -326,7 +334,7 @@ PBL_TEST(mic_source, long_backlogs_are_taken_in_batches) {
 PBL_TEST(mic_source, full_queue_drops_the_oldest_samples) {
   const int fifo_periods = FIFO_MAX_BYTES / (PERIOD_FRAMES * sizeof(int16_t));
 
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   // One period more than the queue holds.
   for (int i = 0; i < fifo_periods + 1; i++) {
@@ -340,7 +348,7 @@ PBL_TEST(mic_source, full_queue_drops_the_oldest_samples) {
 }
 
 PBL_TEST(mic_source, busy_work_queue_is_retried_on_the_next_period) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   s_work_full = true;
   prv_capture_period();
@@ -355,7 +363,7 @@ PBL_TEST(mic_source, busy_work_queue_is_retried_on_the_next_period) {
 }
 
 PBL_TEST(mic_source, busy_work_queue_leaves_a_backlog_for_the_next_period) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   for (int i = 0; i < 5; i++) {
     prv_capture_period();
@@ -378,7 +386,7 @@ PBL_TEST(mic_source, busy_work_queue_leaves_a_backlog_for_the_next_period) {
 }
 
 PBL_TEST(mic_source, stop_ends_the_stream) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   mic_source_stop();
   pbl_test_assert_eq(s_stop_count, 1);
@@ -391,11 +399,11 @@ PBL_TEST(mic_source, stop_ends_the_stream) {
   pbl_test_assert_eq(s_stop_count, 1);
 
   // And it starts again.
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 }
 
 PBL_TEST(mic_source, dispatch_after_stop_delivers_nothing) {
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 
   prv_capture_period();
   mic_source_stop();
@@ -409,7 +417,7 @@ PBL_TEST(mic_source, queue_shrinks_to_what_the_heap_has) {
   // Room for 200 ms of queue: 192 ms is the longest step that fits.
   s_max_free = 200 * 16 * sizeof(int16_t);
 
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_last_malloc_size, 192 * 16 * sizeof(int16_t));
 }
 
@@ -417,27 +425,27 @@ PBL_TEST(mic_source, queue_shrinks_when_a_large_allocation_fails) {
   // Fragmented: the largest block is reported free, but smaller ones only are handed out.
   s_malloc_limit = 256 * 16 * sizeof(int16_t);
 
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_last_malloc_size, 256 * 16 * sizeof(int16_t));
 }
 
 PBL_TEST(mic_source, no_start_without_room_for_the_shortest_queue) {
   s_max_free = FIFO_MIN_BYTES - 1;
 
-  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_start_count, 0);
   pbl_test_assert_eq(s_buf_live, 0);
 
   // The shortest queue is enough.
   s_max_free = FIFO_MIN_BYTES;
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_last_malloc_size, FIFO_MIN_BYTES);
 }
 
 PBL_TEST(mic_source, no_start_without_a_ring) {
   s_buf_alloc_fails = true;
 
-  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_start_count, 0);
   pbl_test_assert_eq(s_last_malloc_size, 0);
 }
@@ -445,7 +453,7 @@ PBL_TEST(mic_source, no_start_without_a_ring) {
 PBL_TEST(mic_source, mic_that_fails_to_start) {
   s_start_ret = -EIO;
 
-  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(!mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
   pbl_test_assert_eq(s_start_count, 1);
   pbl_test_assert_eq(s_buf_live, 0);
   pbl_test_assert_eq(s_scratch_live, 0);
@@ -454,5 +462,5 @@ PBL_TEST(mic_source, mic_that_fails_to_start) {
   mic_source_stop();
   pbl_test_assert_eq(s_stop_count, 0);
   s_start_ret = 0;
-  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN));
+  pbl_test_assert(mic_source_start(prv_handler, nullptr, s_frame, FRAME_LEN, false));
 }

@@ -1,7 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Raj Sharma */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include "alo_context.h"
 #include "alo_crypto.h"
+#include "alo_ink.h"
 #include "alo_private.h"
 #include "alo_session.h"
 #include "alo_store.h"
@@ -14,6 +16,7 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
+#include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/version.h>
 
@@ -41,6 +44,14 @@ PBL_LOG_MODULE_DEFINE(service_alo, CONFIG_SERVICE_ALO_LOG_LEVEL);
 #define SAVE_RETRY_MS        10000
 #define MAX_DECLINES         3
 #define STRIKE_WINDOW_S      60
+//! How long after a jot a flick still means it.
+#define STRIKE_JOT_MS 5000
+//! The phone's time to say that it paused.
+#define PAUSE_CONFIRM_MS 8000
+//! How long a lost phone's Ambient or meeting still gives a double tap a meaning.
+#define CAPTURE_HINT_MS (4 * 60 * 60 * 1000)
+//! A pause the watch asks for is asked for again before it runs out.
+#define WATCH_PAUSE_RENEW_MS ((ALO_WATCH_PAUSE_MINUTES - 10) * 60 * 1000)
 
 PBL_WIRE_CHANNEL_DEFINE(alo_chan);
 
@@ -57,7 +68,10 @@ enum {
   SEND_GHOST = 1 << 2,
   SEND_GHOST_OFF_REQUEST = 1 << 3,
   SEND_RECORD_STATE = 1 << 4,
-  SEND_UNPAIR = 1 << 5,
+  SEND_AMBIENT_STATE = 1 << 5,
+  SEND_OFF_THE_RECORD = 1 << 6,
+  SEND_WATCH_PAUSE = 1 << 7,
+  SEND_UNPAIR = 1 << 8,
 };
 
 //! Guards what follows. The microphone manager calls back with its own locks held, so it is never
@@ -69,7 +83,7 @@ static struct {
   struct alo_event events[ALO_MAX_EVENTS];
   uint8_t num_events;
   uint16_t events_sent; //!< Bit per event sent in this session.
-  uint8_t send;
+  uint16_t send;
   uint8_t declines;
   bool unsaved; //!< The state on flash is behind: it is tried again.
   uint16_t phone_state;
@@ -77,8 +91,29 @@ static struct {
   struct alo_enso enso;
   uint64_t enso_until_ms;
   enum record_phase phase;
+  uint16_t last_stream_id;
   uint16_t stream_id;
   struct alo_record_state record_state;
+  struct alo_record_state ambient_state;
+  uint8_t jot_source;
+  uint64_t jot_started_ms; //!< 0 once it was struck.
+  uint64_t jot_ended_ms;
+  // What the watch knows of the day, all of it in memory only.
+  struct alo_context context;
+  struct alo_ink_well ink;
+  struct {
+    uint64_t until_ms;
+    char text[ALO_LINE_MAX_LEN + 1];
+  } lines[ALO_NUM_LINES];
+  struct alo_presence presence;
+  // Ambient or a meeting, as the phone last said, also a while after the connection was lost.
+  uint16_t capture_hint;
+  uint64_t capture_hint_until_ms;
+  // Off the record
+  uint64_t off_until_ms; //!< The watch does not listen until then, whatever the phone says.
+  uint8_t off_source;
+  bool off_waiting;        //!< For the phone to confirm.
+  uint64_t watch_pause_ms; //!< When the watch last asked for a pause by itself, 0 for none.
 } s_alo;
 
 //! Read by every microphone client and by touch, from any task and also before alo_init().
@@ -90,6 +125,8 @@ static atomic_bool s_recording;
 static void prv_send_work(struct pbl_work *work);
 static void prv_prompt_timeout(struct pbl_work *work);
 static void prv_indicator_timeout(struct pbl_work *work);
+static void prv_pause_timeout(struct pbl_work *work);
+static PBL_DELAYED_WORK_DEFINE(s_pause_work, prv_pause_timeout);
 static PBL_DELAYED_WORK_DEFINE(s_send_work, prv_send_work);
 static PBL_DELAYED_WORK_DEFINE(s_prompt_work, prv_prompt_timeout);
 static PBL_DELAYED_WORK_DEFINE(s_indicator_work, prv_indicator_timeout);
@@ -105,10 +142,19 @@ static void prv_schedule_send(uint32_t delay_ms) {
 // -------------------------------------------------------------------------------------------------
 // Sending. s_lock is held.
 
-static bool prv_send_sealed(uint8_t opcode, const void *payload, size_t len) {
-  uint8_t frame[ALO_SEALED_OVERHEAD + 1 + ALO_EVENT_MAX_LEN];
+static struct alo_context_gate prv_context_gate(void) {
+  return (struct alo_context_gate){
+    .session_v2 = alo_session_is_v2(&s_alo.session),
+    .phone_state = s_alo.phone_state,
+    .locked = s_locked,
+    .ghost = s_ghost,
+  };
+}
 
-  if (!s_alo.session.open || len > ALO_EVENT_MAX_LEN) {
+static bool prv_send_sealed(uint8_t opcode, const void *payload, size_t len) {
+  uint8_t frame[ALO_FRAME_MAX];
+
+  if (!s_alo.session.open || len > ALO_PLAIN_MAX - 1) {
     return true; // Nobody to send it to.
   }
   frame[ALO_SEALED_HEADER_LEN] = opcode;
@@ -119,23 +165,36 @@ static bool prv_send_sealed(uint8_t opcode, const void *payload, size_t len) {
   return frame_len == 0 || alo_gatt_notify(ALO_CHANNEL_CONTROL, frame, frame_len) != -ENOMEM;
 }
 
+//! Whether text is safe on it: with its wearer, or on the charger. s_lock is held.
+static bool prv_takes_lines(void) {
+  return (s_alo.presence.worn || s_alo.presence.charging) && !s_locked &&
+         alo_session_is_v2(&s_alo.session);
+}
+
 static bool prv_send_status(void) {
   uint8_t payload[ALO_STATUS_LEN];
   const BatteryChargeState battery = battery_get_charge_state();
+  const struct alo_context_gate gate = prv_context_gate();
   const struct alo_status status = {
     .flags = (uint16_t)((s_locked ? ALO_STATUS_LOCKED : 0) | (s_ghost ? ALO_STATUS_GHOST : 0) |
                         (s_alo.phase == RECORD_RUNNING ? ALO_STATUS_RECORDING : 0) |
-                        (battery.is_charging ? ALO_STATUS_CHARGING : 0) |
-                        (do_not_disturb_is_active() ? ALO_STATUS_QUIET : 0)),
+                        (battery.is_charging || s_alo.presence.charging ? ALO_STATUS_CHARGING : 0) |
+                        (do_not_disturb_is_active() ? ALO_STATUS_QUIET : 0) |
+                        (s_alo.session.version < ALO_PROTO_NEWEST ? ALO_STATUS_NEWER : 0) |
+                        (prv_takes_lines() ? ALO_STATUS_TAKES_LINES : 0)),
     .battery_percent = battery.charge_percent,
     .pending_events = s_alo.num_events,
     .lock_epoch = s_alo.store.lock_epoch,
     .stream_id = (s_alo.phase == RECORD_RUNNING) ? s_alo.stream_id : 0,
     .utc_ms = pbl_realtime_ms(),
     .mono_ms = pbl_uptime_ms(),
+    // What the body does is part of the context, and as private.
+    .body = alo_context_may_flow(&gate) ? (uint8_t)s_alo.presence.body : ALO_BODY_UNKNOWN,
+    .listening = (uint8_t)alo_listen_state(),
   };
 
-  return prv_send_sealed(ALO_OP_STATUS, payload, alo_wire_put_status(payload, &status));
+  return prv_send_sealed(ALO_OP_STATUS, payload,
+                         alo_wire_put_status(payload, s_alo.session.version, &status));
 }
 
 static bool prv_send_epoch(uint8_t opcode, const uint8_t *on) {
@@ -151,8 +210,24 @@ static bool prv_send_epoch(uint8_t opcode, const uint8_t *on) {
   return prv_send_sealed(opcode, payload, len);
 }
 
-static bool prv_send_flag(uint8_t flag) {
-  uint8_t record_state[ALO_RECORD_STATE_LEN];
+static bool prv_send_record_state(const struct alo_record_state *state) {
+  uint8_t payload[ALO_RECORD_STATE_LEN];
+
+  return prv_send_sealed(ALO_OP_RECORD_STATE, payload,
+                         alo_wire_put_record_state(payload, s_alo.session.version, state));
+}
+
+static bool prv_send_pause(uint16_t minutes, enum alo_event_source source) {
+  uint8_t payload[ALO_OFF_THE_RECORD_LEN];
+
+  if (!alo_session_is_v2(&s_alo.session)) {
+    return true; // Version 1 has no word for it.
+  }
+  return prv_send_sealed(ALO_OP_OFF_THE_RECORD, payload,
+                         alo_wire_put_off_the_record(payload, minutes, source));
+}
+
+static bool prv_send_flag(uint16_t flag) {
   uint8_t on;
 
   switch (flag) {
@@ -167,8 +242,14 @@ static bool prv_send_flag(uint8_t flag) {
       on = 0;
       return prv_send_epoch(ALO_OP_GHOST_MODE, &on);
     case SEND_RECORD_STATE:
-      return prv_send_sealed(ALO_OP_RECORD_STATE, record_state,
-                             alo_wire_put_record_state(record_state, &s_alo.record_state));
+      return prv_send_record_state(&s_alo.record_state);
+    case SEND_AMBIENT_STATE:
+      return prv_send_record_state(&s_alo.ambient_state);
+    case SEND_OFF_THE_RECORD:
+      return prv_send_pause(ALO_OFF_THE_RECORD_MINUTES, (enum alo_event_source)s_alo.off_source);
+    case SEND_WATCH_PAUSE:
+      return prv_send_pause(s_alo.watch_pause_ms != 0 ? ALO_WATCH_PAUSE_MINUTES : 0,
+                            ALO_SOURCE_WATCH);
     case SEND_UNPAIR:
       return prv_send_sealed(ALO_OP_UNPAIR, nullptr, 0);
     default:
@@ -176,14 +257,33 @@ static bool prv_send_flag(uint8_t flag) {
   }
 }
 
+static bool prv_send_context(void) {
+  uint8_t payload[ALO_CONTEXT_LEN];
+
+  for (;;) {
+    // Looked at again for each: it may have been locked since it was kept.
+    const struct alo_context_gate gate = prv_context_gate();
+    const size_t len = alo_context_peek(&s_alo.context, &gate, payload);
+    if (len == 0) {
+      return true;
+    }
+    const bool sent = prv_send_sealed(ALO_OP_CONTEXT, payload, len);
+    alo_crypto_wipe(payload, sizeof(payload));
+    if (!sent) {
+      return false;
+    }
+    alo_context_pop(&s_alo.context);
+  }
+}
+
 //! @return false if something is left for later.
 static bool prv_send_pending(void) {
-  for (uint8_t flag = SEND_STATUS; flag <= SEND_UNPAIR; flag <<= 1) {
+  for (uint16_t flag = SEND_STATUS; flag <= SEND_UNPAIR; flag <<= 1) {
     if ((s_alo.send & flag) != 0) {
       if (!prv_send_flag(flag)) {
         return false;
       }
-      s_alo.send &= (uint8_t)~flag;
+      s_alo.send &= (uint16_t)~flag;
     }
   }
   if (!s_alo.session.open) {
@@ -192,14 +292,14 @@ static bool prv_send_pending(void) {
   for (uint8_t i = 0; i < s_alo.num_events; i++) {
     if ((s_alo.events_sent & (1U << i)) == 0) {
       uint8_t payload[ALO_EVENT_MAX_LEN];
-      const size_t len = alo_wire_put_event(payload, &s_alo.events[i]);
+      const size_t len = alo_wire_put_event(payload, s_alo.session.version, &s_alo.events[i]);
       if (!prv_send_sealed(s_alo.events[i].opcode, payload, len)) {
         return false;
       }
       s_alo.events_sent |= (uint16_t)(1U << i);
     }
   }
-  return true;
+  return prv_send_context();
 }
 
 static void prv_send_work(struct pbl_work *work) {
@@ -229,7 +329,11 @@ static void prv_send_result(uint8_t opcode, enum alo_result result, uint32_t cou
 static void prv_wipe_day(void) {
   s_alo.has_enso = false;
   alo_crypto_wipe(&s_alo.enso, sizeof(s_alo.enso));
+  alo_crypto_wipe(&s_alo.ink, sizeof(s_alo.ink));
+  alo_crypto_wipe(s_alo.lines, sizeof(s_alo.lines));
+  alo_context_wipe(&s_alo.context);
   s_alo.phone_state = 0;
+  s_alo.capture_hint = 0;
 }
 
 //! Saves the state, now or as soon as it can be. s_lock is held.
@@ -244,6 +348,8 @@ static bool prv_save(void) {
 //! Whoever has the microphone and may not any longer. Never with s_lock held.
 static void prv_silence(enum alo_record_reason reason) {
   alo_record_stop(reason);
+  alo_listen_halt(reason);
+  alo_signals_wipe();
   mic_manager_stop_forbidden();
 }
 
@@ -275,6 +381,7 @@ static enum alo_error prv_lock(bool from_watch) {
   pbl_mutex_unlock(&s_lock);
 
   prv_silence(ALO_RECORD_REASON_LOCKED);
+  alo_sense_update();
   if (out.event == ALO_SESSION_PAIR_ENDED) {
     main_work_call(alo_ui_pairing_ended, nullptr);
   }
@@ -316,6 +423,7 @@ static enum alo_result prv_set_ghost(bool ghost, uint32_t epoch, bool from_watch
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (ghost) {
     atomic_store(&s_ghost, true);
+    alo_context_wipe(&s_alo.context);
   }
   if (ghost && !s_alo.store.ghost) {
     s_alo.store.ghost = 1;
@@ -343,6 +451,8 @@ static enum alo_result prv_set_ghost(bool ghost, uint32_t epoch, bool from_watch
   if (ghost) {
     prv_silence(ALO_RECORD_REASON_GHOST);
   }
+  alo_listen_update();
+  alo_sense_update();
   prv_schedule_send(0);
   prv_changed();
   return result;
@@ -415,7 +525,10 @@ static void prv_make_room(void) {
 
 static enum alo_error prv_add_event(uint8_t opcode, enum alo_event_source source,
                                     uint16_t window_s) {
-  const uint32_t audio_seq = alo_audio_next_seq();
+  uint32_t audio_seq = alo_audio_next_seq();
+  uint16_t ambient_id = 0;
+  uint32_t ambient_seq = 0;
+  const bool hears = alo_listen_position(&ambient_id, &ambient_seq);
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (!s_alo.store.paired) {
@@ -424,14 +537,17 @@ static enum alo_error prv_add_event(uint8_t opcode, enum alo_event_source source
   }
   prv_make_room();
   const bool recording = (s_alo.phase == RECORD_RUNNING);
+  if (!recording) {
+    audio_seq = ambient_seq;
+  }
   s_alo.events[s_alo.num_events] = (struct alo_event){
     .opcode = opcode,
     .source = (uint8_t)source,
     .flags = s_alo.session.open ? 0 : ALO_EVENT_LATE,
-    .stream_id = recording ? s_alo.stream_id : 0,
+    .stream_id = recording ? s_alo.stream_id : ambient_id,
     .window_s = window_s,
     .id = s_alo.store.next_event_id++,
-    .audio_seq = recording ? audio_seq : 0,
+    .audio_seq = (recording || hears) ? audio_seq : 0,
     .utc_ms = pbl_realtime_ms(),
     .mono_ms = pbl_uptime_ms(),
   };
@@ -479,14 +595,15 @@ static void prv_ack_event(uint32_t id) {
 // -------------------------------------------------------------------------------------------------
 // Recording
 
-enum alo_error alo_record_start(void) {
+//! Jots and what Ambient hears count together. s_lock is held.
+static uint16_t prv_next_stream_id(void) {
+  s_alo.last_stream_id = (s_alo.last_stream_id == UINT16_MAX) ? 1 : s_alo.last_stream_id + 1;
+  return s_alo.last_stream_id;
+}
+
+static enum alo_error prv_record_start(enum alo_event_source source) {
   enum alo_error error = ALO_OK;
 
-#ifdef CONFIG_TOUCH
-  if (!touch_session_is_engaged()) {
-    return ALO_ERR_NOT_ENGAGED;
-  }
-#endif
   if (mic_manager_is_busy()) {
     return ALO_ERR_MIC;
   }
@@ -504,7 +621,9 @@ enum alo_error alo_record_start(void) {
   } else {
     s_alo.phase = RECORD_WAIT_INDICATOR;
     atomic_store(&s_recording, true);
-    s_alo.stream_id = (s_alo.stream_id == UINT16_MAX) ? 1 : (uint16_t)(s_alo.stream_id + 1);
+    s_alo.stream_id = prv_next_stream_id();
+    s_alo.jot_source = (uint8_t)source;
+    s_alo.jot_started_ms = 0;
   }
   pbl_mutex_unlock(&s_lock);
 
@@ -514,6 +633,20 @@ enum alo_error alo_record_start(void) {
     prv_changed();
   }
   return error;
+}
+
+enum alo_error alo_record_start(enum alo_event_source source) {
+#ifdef CONFIG_TOUCH
+  if (!touch_session_is_engaged()) {
+    return ALO_ERR_NOT_ENGAGED;
+  }
+#endif
+  return prv_record_start(source);
+}
+
+enum alo_error alo__record_start_raised(void) {
+  // The arm that was just raised is what the wearer did.
+  return alo_raise_is_enabled() ? prv_record_start(ALO_SOURCE_RAISE) : ALO_ERR_NOT_ENGAGED;
 }
 
 static void prv_begin_recording(void *unused) {
@@ -527,7 +660,9 @@ static void prv_begin_recording(void *unused) {
     return;
   }
   pbl_delayed_work_cancel(&s_indicator_work);
-  if (!alo_audio_start(stream_id, &state)) {
+  // There is one microphone, and Ambient gives it up. No recording without its click.
+  alo_listen_halt(ALO_RECORD_REASON_DISARMED);
+  if (!alo_feel(ALO_FEEL_RECORDING) || !alo_audio_start(stream_id, &state)) {
     alo_record_stop(ALO_RECORD_REASON_INTERRUPTED);
     return;
   }
@@ -537,6 +672,9 @@ static void prv_begin_recording(void *unused) {
                             (s_alo.stream_id == stream_id) && alo_allows_recording();
   if (still_wanted) {
     s_alo.phase = RECORD_RUNNING;
+    s_alo.jot_started_ms = pbl_uptime_ms();
+    state.kind = ALO_RECORD_JOT;
+    state.source = s_alo.jot_source;
     s_alo.record_state = state;
     // Audio is sent from this queue too, so this goes out before the first of it.
     s_alo.send |= SEND_RECORD_STATE;
@@ -549,10 +687,15 @@ static void prv_begin_recording(void *unused) {
     return;
   }
   alo_gatt_set_fast(true);
+  alo_sense_recording_changed();
   prv_changed();
 }
 
-void alo_indicator_on_screen(void) {
+void alo_indicator_on_screen(enum alo_indicator which) {
+  if (which != ALO_INDICATOR_BAR) {
+    alo_listen_on_screen();
+    return;
+  }
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const bool waiting = (s_alo.phase == RECORD_WAIT_INDICATOR);
   pbl_mutex_unlock(&s_lock);
@@ -591,6 +734,7 @@ void alo_record_stop(enum alo_record_reason reason) {
     s_alo.record_state.reason = (uint8_t)reason;
     s_alo.record_state.utc_ms = pbl_realtime_ms();
     s_alo.record_state.mono_ms = pbl_uptime_ms();
+    s_alo.jot_ended_ms = pbl_uptime_ms();
     s_alo.send |= SEND_RECORD_STATE;
     pbl_mutex_unlock(&s_lock);
     prv_schedule_send(0);
@@ -600,27 +744,54 @@ void alo_record_stop(enum alo_record_reason reason) {
   atomic_store(&s_recording, s_alo.phase != RECORD_IDLE);
   pbl_mutex_unlock(&s_lock);
   main_work_call(alo_ui_recording_changed, nullptr);
+  alo_sense_recording_changed();
+  alo_listen_update();
   prv_changed();
+}
+
+bool alo__strike_jot(void) {
+  const uint64_t now_ms = pbl_uptime_ms();
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool running = (s_alo.phase != RECORD_IDLE);
+  const uint64_t started_ms = s_alo.jot_started_ms;
+  const bool recent = started_ms != 0 && (running || now_ms - s_alo.jot_ended_ms <= STRIKE_JOT_MS);
+  s_alo.jot_started_ms = 0; // Once.
+  pbl_mutex_unlock(&s_lock);
+
+  if (running) {
+    alo_record_stop(ALO_RECORD_REASON_STRUCK);
+  }
+  if (!recent) {
+    return running; // Not a sample of it was taken.
+  }
+  // Exactly as far back as the jot goes, rounded up.
+  const uint64_t window_s = ((now_ms - started_ms) / 1000U) + 1U;
+  (void)prv_add_event(ALO_OP_STRIKE_THAT, ALO_SOURCE_FLICK,
+                      (uint16_t)PBL_MIN(window_s, UINT16_MAX));
+  return true;
+}
+
+size_t alo__seal_audio(const uint8_t *packet, size_t len, uint8_t *frame) {
+  size_t frame_len = 0;
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (len <= ALO_PLAIN_MAX && alo_allows_recording()) {
+    memcpy(&frame[ALO_SEALED_HEADER_LEN], packet, len);
+    frame_len = alo_session_seal(&s_alo.session, ALO_CHANNEL_AUDIO, frame, len);
+  }
+  pbl_mutex_unlock(&s_lock);
+  if (frame_len == 0) {
+    alo_crypto_wipe(frame, ALO_FRAME_MAX);
+  }
+  return frame_len;
 }
 
 int alo__send_audio(const uint8_t *packet, size_t len) {
   uint8_t frame[ALO_FRAME_MAX];
-  int ret = 0;
+  const size_t frame_len = alo__seal_audio(packet, len, frame);
 
-  if (len > ALO_PLAIN_MAX) {
-    return -EINVAL;
-  }
-  pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  if (alo_allows_recording()) {
-    memcpy(&frame[ALO_SEALED_HEADER_LEN], packet, len);
-    const size_t frame_len = alo_session_seal(&s_alo.session, ALO_CHANNEL_AUDIO, frame, len);
-    if (frame_len > 0) {
-      ret = alo_gatt_notify(ALO_CHANNEL_AUDIO, frame, frame_len);
-    }
-    alo_crypto_wipe(frame, sizeof(frame));
-  }
-  pbl_mutex_unlock(&s_lock);
-  return ret;
+  return (frame_len > 0) ? alo_gatt_notify(ALO_CHANNEL_AUDIO, frame, frame_len) : 0;
 }
 
 static void prv_audio_interrupted(void *unused) {
@@ -636,9 +807,349 @@ bool alo_is_recording(void) {
 }
 
 // -------------------------------------------------------------------------------------------------
+// Listening while Ambient is on: alo_listen.c has the microphone
+
+void alo__get_listen_gate(struct alo_listen_gate *gate) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  *gate = (struct alo_listen_gate){
+    .session_v2 = alo_session_is_v2(&s_alo.session),
+    .phone_state = s_alo.phone_state,
+    .locked = alo_is_locked(),
+    .ghost = alo_is_ghost(),
+    .worn = s_alo.presence.worn,
+    .asleep = s_alo.presence.asleep,
+    .charging = s_alo.presence.charging,
+    .off_the_record = pbl_uptime_ms() < s_alo.off_until_ms,
+    .recording = s_alo.phase != RECORD_IDLE,
+  };
+  pbl_mutex_unlock(&s_lock);
+}
+
+uint16_t alo__ambient_started(struct alo_record_state *state) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  state->stream_id = prv_next_stream_id();
+  state->kind = ALO_RECORD_AMBIENT;
+  state->source = ALO_SOURCE_WATCH;
+  s_alo.ambient_state = *state;
+  // It goes out before the first of the audio, which comes later from the same queue.
+  s_alo.send |= SEND_AMBIENT_STATE | SEND_STATUS;
+  (void)prv_send_pending();
+  pbl_mutex_unlock(&s_lock);
+  alo_signals_speech(ALO_SPEECH_HEARD, true);
+  return state->stream_id;
+}
+
+void alo__ambient_ended(enum alo_record_reason reason) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  s_alo.ambient_state.recording = false;
+  s_alo.ambient_state.reason = (uint8_t)reason;
+  s_alo.ambient_state.utc_ms = pbl_realtime_ms();
+  s_alo.ambient_state.mono_ms = pbl_uptime_ms();
+  s_alo.send |= SEND_AMBIENT_STATE | SEND_STATUS;
+  pbl_mutex_unlock(&s_lock);
+  alo_signals_speech(ALO_SPEECH_HEARD, false);
+  prv_schedule_send(0);
+}
+
+void alo__status_changed(void) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  // Version 1 only gets it when it asks.
+  const bool tell = alo_session_is_v2(&s_alo.session);
+  if (tell) {
+    s_alo.send |= SEND_STATUS;
+  }
+  pbl_mutex_unlock(&s_lock);
+  if (tell) {
+    prv_schedule_send(0);
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Off the record
+
+//! Whether Ambient or a meeting is on, as far as the watch knows. s_lock is held.
+static bool prv_captures(void) {
+  if (!s_alo.session.open) {
+    return s_alo.capture_hint != 0 && pbl_uptime_ms() < s_alo.capture_hint_until_ms;
+  }
+  return (s_alo.phone_state & (ALO_PHONE_AMBIENT | ALO_PHONE_MEETING)) != 0;
+}
+
+enum alo_error alo_off_the_record(enum alo_event_source source) {
+  enum alo_error error = ALO_OK;
+
+  if (alo_is_locked()) {
+    return ALO_ERR_LOCKED;
+  }
+  if (alo_is_ghost()) {
+    return ALO_ERR_GHOST;
+  }
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (!prv_captures()) {
+    error = ALO_ERR_NOTHING;
+  } else {
+    // This much is the watch's own to do, and does not wait for anybody.
+    s_alo.off_until_ms = pbl_uptime_ms() + (ALO_OFF_THE_RECORD_MINUTES * 60U * 1000U);
+    if (!s_alo.session.open) {
+      error = ALO_ERR_NOT_CONNECTED;
+    } else if (!alo_session_is_v2(&s_alo.session)) {
+      error = ALO_ERR_OLD_APP;
+    } else {
+      s_alo.off_source = (uint8_t)source;
+      s_alo.off_waiting = (s_alo.phone_state & ALO_PHONE_PAUSED) == 0;
+      s_alo.send |= SEND_OFF_THE_RECORD;
+    }
+  }
+  pbl_mutex_unlock(&s_lock);
+  if (error == ALO_ERR_NOTHING) {
+    return error;
+  }
+  alo_listen_halt(ALO_RECORD_REASON_DISARMED);
+  alo_record_stop(ALO_RECORD_REASON_USER);
+  if (error == ALO_OK) {
+    pbl_delayed_work_reschedule(&pbl_sys_workq, &s_pause_work, PBL_MSEC(PAUSE_CONFIRM_MS));
+    prv_schedule_send(0);
+  }
+  alo_listen_update();
+  prv_changed();
+  return error;
+}
+
+static void prv_pause_timeout(struct pbl_work *work) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool unanswered = s_alo.off_waiting;
+  s_alo.off_waiting = false;
+  pbl_mutex_unlock(&s_lock);
+  if (unanswered) {
+    // Never "Paused" without the phone's word: it may well be listening.
+    (void)alo_feel(ALO_FEEL_UNDONE);
+    main_work_call(alo_ui_show_note, (void *)(uintptr_t)ALO_NOTE_NOT_PAUSED);
+  }
+}
+
+//! What the phone says of itself. s_lock is held. @return Whether it just confirmed a pause.
+static bool prv_set_phone_state(uint16_t state) {
+  const uint16_t before = s_alo.phone_state;
+  const bool paused = (state & ALO_PHONE_PAUSED) != 0;
+  const bool confirmed = paused && s_alo.off_waiting;
+
+  s_alo.phone_state = state;
+  s_alo.capture_hint = state & (ALO_PHONE_AMBIENT | ALO_PHONE_MEETING);
+  if (paused) {
+    s_alo.off_waiting = false;
+  } else if ((before & ALO_PHONE_PAUSED) != 0) {
+    s_alo.off_until_ms = 0; // The phone resumed.
+  }
+  const struct alo_context_gate gate = prv_context_gate();
+  if (!alo_context_may_flow(&gate)) {
+    alo_context_wipe(&s_alo.context);
+  }
+  // A wearer who sleeps is not recorded, whoever turned Ambient on meanwhile.
+  if (s_alo.presence.asleep && (state & ALO_PHONE_AMBIENT) != 0 && !paused &&
+      s_alo.watch_pause_ms == 0) {
+    s_alo.watch_pause_ms = pbl_uptime_ms();
+    s_alo.send |= SEND_WATCH_PAUSE;
+  }
+  return confirmed;
+}
+
+static enum alo_result prv_handle_phone_state(const uint8_t *payload, size_t len) {
+  bool confirmed = false;
+  enum alo_result result = ALO_RESULT_OK;
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const uint16_t known = alo_session_is_v2(&s_alo.session) ? ALO_PHONE_KNOWN : ALO_PHONE_KNOWN_V1;
+  const struct alo_context_gate before = prv_context_gate();
+  if (len != 2 || (alo_get_u16(payload) & ~known) != 0) {
+    result = ALO_RESULT_INVALID;
+  } else if (alo_is_locked()) {
+    result = ALO_RESULT_LOCKED;
+  } else {
+    confirmed = prv_set_phone_state(alo_get_u16(payload));
+  }
+  const struct alo_context_gate after = prv_context_gate();
+  const bool meeting = (s_alo.phone_state & ALO_PHONE_MEETING) != 0;
+  const uint8_t body = (uint8_t)alo_wire_body(s_alo.presence.body);
+  pbl_mutex_unlock(&s_lock);
+  if (result != ALO_RESULT_OK) {
+    return result;
+  }
+  if (confirmed) {
+    pbl_delayed_work_cancel(&s_pause_work);
+    (void)alo_feel(ALO_FEEL_PAUSED);
+    main_work_call(alo_ui_show_note, (void *)(uintptr_t)ALO_NOTE_PAUSED);
+  }
+  if (alo_context_may_flow(&after) && !alo_context_may_flow(&before)) {
+    // From now on, and starting with how things are: nothing of before.
+    const uint8_t tlv[] = {ALO_CONTEXT_BODY, 1, body};
+    alo__add_context(tlv, sizeof(tlv));
+    alo_signals_ambient_on();
+  }
+  alo_signals_speech(ALO_SPEECH_MEETING, meeting);
+  alo_listen_update();
+  alo_sense_update();
+  return result;
+}
+
+// -------------------------------------------------------------------------------------------------
+// What the watch notices by itself
+
+bool alo__context_may_flow(void) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const struct alo_context_gate gate = prv_context_gate();
+  pbl_mutex_unlock(&s_lock);
+  return alo_context_may_flow(&gate);
+}
+
+void alo__add_context(const uint8_t *tlv, size_t len) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const struct alo_context_gate gate = prv_context_gate();
+  const bool added = alo_context_add(&s_alo.context, &gate, pbl_realtime_ms(), tlv, len);
+  pbl_mutex_unlock(&s_lock);
+  if (added) {
+    prv_schedule_send(0);
+  }
+}
+
+//! Asks for a pause while the wearer sleeps, and never says that this is why. s_lock is held.
+static void prv_follow_sleep(bool asleep) {
+  const uint64_t now_ms = pbl_uptime_ms();
+
+  if (!alo_session_is_v2(&s_alo.session)) {
+    s_alo.watch_pause_ms = 0;
+  } else if (!asleep) {
+    if (s_alo.watch_pause_ms != 0) {
+      s_alo.watch_pause_ms = 0;
+      s_alo.send |= SEND_WATCH_PAUSE;
+    }
+  } else if ((s_alo.phone_state & ALO_PHONE_AMBIENT) != 0 &&
+             (s_alo.watch_pause_ms == 0 || now_ms - s_alo.watch_pause_ms >= WATCH_PAUSE_RENEW_MS)) {
+    s_alo.watch_pause_ms = now_ms;
+    s_alo.send |= SEND_WATCH_PAUSE;
+  }
+}
+
+void alo__set_presence(const struct alo_presence *presence) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const struct alo_presence before = s_alo.presence;
+  const bool body = alo_wire_body(before.body) != alo_wire_body(presence->body);
+  // Also off the charger, until something shows a wrist.
+  const bool taken_off = (before.worn || before.charging) && !presence->worn && !presence->charging;
+  const bool took_lines = prv_takes_lines();
+  s_alo.presence = *presence;
+  const bool lines_changed = took_lines != prv_takes_lines();
+  prv_follow_sleep(presence->asleep);
+  if (taken_off) {
+    // Whoever picks it up reads nothing.
+    alo_crypto_wipe(s_alo.lines, sizeof(s_alo.lines));
+    alo_context_wipe(&s_alo.context);
+  }
+  const bool send = s_alo.send != 0;
+  pbl_mutex_unlock(&s_lock);
+
+  if (taken_off) {
+    alo_listen_halt(ALO_RECORD_REASON_DISARMED);
+  }
+  if (body && !presence->asleep) {
+    const uint8_t tlv[] = {ALO_CONTEXT_BODY, 1, (uint8_t)presence->body};
+    alo__add_context(tlv, sizeof(tlv));
+  }
+  if (before.charging != presence->charging || lines_changed) {
+    alo__status_changed();
+  }
+  if (send) {
+    prv_schedule_send(0);
+  }
+  alo_listen_update();
+  if (body || before.worn != presence->worn) {
+    prv_changed();
+  }
+}
+
+void alo__add_ink(uint32_t day, uint16_t minute, enum alo_body body, uint32_t lux) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (s_alo.store.paired && !alo_is_locked()) {
+    alo_ink_add(&s_alo.ink, day, minute, body, lux);
+  }
+  pbl_mutex_unlock(&s_lock);
+}
+
+bool alo_get_ink(struct alo_ink *ink) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool show = !alo_is_locked() && s_alo.ink.ink.day != 0 &&
+                    s_alo.ink.ink.day == time_util_get_day(pbl_realtime());
+  if (show) {
+    *ink = s_alo.ink.ink;
+  }
+  pbl_mutex_unlock(&s_lock);
+  return show;
+}
+
+static enum alo_result prv_set_line(const uint8_t *payload, size_t len) {
+  struct alo_line line;
+
+  if (!alo_session_is_v2(&s_alo.session)) {
+    return ALO_RESULT_UNSUPPORTED;
+  }
+  if (!alo_wire_get_line(payload, len, &line)) {
+    return ALO_RESULT_INVALID;
+  }
+  if (alo_is_locked()) {
+    return ALO_RESULT_LOCKED;
+  }
+  // On the nightstand it is on the charger. Anywhere else, someone has to wear it.
+  if (line.text[0] != '\0' && !prv_takes_lines()) {
+    return ALO_RESULT_NOT_WORN;
+  }
+  memcpy(s_alo.lines[line.page].text, line.text, sizeof(line.text));
+  s_alo.lines[line.page].until_ms = pbl_uptime_ms() + ((uint64_t)line.ttl_min * 60U * 1000U);
+  return ALO_RESULT_OK;
+}
+
+bool alo_get_line(enum alo_line_page page, char text[ALO_LINE_MAX_LEN + 1]) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (pbl_uptime_ms() >= s_alo.lines[page].until_ms) {
+    alo_crypto_wipe(&s_alo.lines[page], sizeof(s_alo.lines[page]));
+  }
+  const bool show = !alo_is_locked() && s_alo.lines[page].text[0] != '\0';
+  if (show) {
+    memcpy(text, s_alo.lines[page].text, sizeof(s_alo.lines[page].text));
+  }
+  pbl_mutex_unlock(&s_lock);
+  return show;
+}
+
+bool alo_captures(void) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool captures = prv_captures() || s_alo.phase == RECORD_RUNNING;
+  pbl_mutex_unlock(&s_lock);
+  return captures && !alo_is_locked() && !alo_is_ghost();
+}
+
+bool alo_raise_is_enabled(void) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool enabled = s_alo.store.paired && s_alo.store.raise_off == 0;
+  pbl_mutex_unlock(&s_lock);
+  return enabled;
+}
+
+void alo_raise_set_enabled(bool enabled) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  s_alo.store.raise_off = enabled ? 0 : 1;
+  (void)prv_save();
+  pbl_mutex_unlock(&s_lock);
+  alo_sense_update();
+  prv_changed();
+}
+
+// -------------------------------------------------------------------------------------------------
 // What the app sends
 
 static void prv_play_haptic(const struct alo_haptic *haptic) {
+  if (!haptic->urgent && alo_softens_alerts()) {
+    (void)alo_feel(ALO_FEEL_SOFT);
+    return;
+  }
   for (uint8_t i = 0; i < haptic->count; i++) {
     (void)vibe_pattern_enqueue_step(haptic->segments_ms[i], (i % 2) == 0);
   }
@@ -653,15 +1164,6 @@ static enum alo_result prv_handle_simple(uint8_t opcode, const uint8_t *payload,
     case ALO_OP_STATUS_REQUEST:
       s_alo.send |= SEND_STATUS;
       return ALO_RESULT_OK;
-    case ALO_OP_PHONE_STATE:
-      if (len != 2 || (alo_get_u16(payload) & ~ALO_PHONE_KNOWN) != 0) {
-        return ALO_RESULT_INVALID;
-      }
-      if (alo_is_locked()) {
-        return ALO_RESULT_LOCKED;
-      }
-      s_alo.phone_state = alo_get_u16(payload);
-      return ALO_RESULT_OK;
     case ALO_OP_UNLOCK:
       return (len == 4) ? prv_unlock(alo_get_u32(payload)) : ALO_RESULT_INVALID;
     case ALO_OP_EVENT_ACK:
@@ -671,7 +1173,7 @@ static enum alo_result prv_handle_simple(uint8_t opcode, const uint8_t *payload,
       prv_ack_event(alo_get_u32(payload));
       return ALO_RESULT_OK;
     case ALO_OP_HAPTIC_ALERT:
-      if (!alo_wire_get_haptic(payload, len, &haptic)) {
+      if (!alo_wire_get_haptic(payload, len, s_alo.session.version, &haptic)) {
         return ALO_RESULT_INVALID;
       }
       if (alo_is_locked()) {
@@ -682,6 +1184,8 @@ static enum alo_result prv_handle_simple(uint8_t opcode, const uint8_t *payload,
       }
       prv_play_haptic(&haptic);
       return ALO_RESULT_OK;
+    case ALO_OP_NIGHTSTAND:
+      return prv_set_line(payload, len);
     default:
       return ALO_RESULT_UNSUPPORTED;
   }
@@ -709,7 +1213,7 @@ static void prv_handle_command(uint8_t opcode, const uint8_t *payload, size_t le
                                uint32_t counter) {
   enum alo_result result;
 
-  // These stop the microphone, which must not happen with s_lock held.
+  // These start or stop the microphone, which must not happen with s_lock held.
   switch (opcode) {
     case ALO_OP_LOCK:
       result = (prv_lock(false /* from_watch */) == ALO_OK) ? ALO_RESULT_OK : ALO_RESULT_FAILED;
@@ -718,6 +1222,9 @@ static void prv_handle_command(uint8_t opcode, const uint8_t *payload, size_t le
       result = (len == 5 && payload[0] <= 1)
                    ? prv_set_ghost(payload[0] == 1, alo_get_u32(&payload[1]), false)
                    : ALO_RESULT_INVALID;
+      break;
+    case ALO_OP_PHONE_STATE:
+      result = prv_handle_phone_state(payload, len);
       break;
     case ALO_OP_RECORD_STOP:
       alo_record_stop(ALO_RECORD_REASON_PHONE);
@@ -729,10 +1236,14 @@ static void prv_handle_command(uint8_t opcode, const uint8_t *payload, size_t le
         break;
       }
       alo_record_stop(ALO_RECORD_REASON_LINK);
+      alo_listen_halt(ALO_RECORD_REASON_LINK);
       pbl_mutex_lock(&s_lock, PBL_FOREVER);
       prv_send_result(opcode, ALO_RESULT_OK, counter);
       prv_forget();
       pbl_mutex_unlock(&s_lock);
+      alo_signals_wipe();
+      alo_listen_update();
+      alo_sense_update();
       return;
     default:
       pbl_mutex_lock(&s_lock, PBL_FOREVER);
@@ -794,6 +1305,8 @@ static struct ui_update prv_handle_output(struct alo_session_output *out) {
     PBL_LOG_DBG("Session open");
     s_alo.events_sent = 0;
     s_alo.phone_state = 0;
+    s_alo.watch_pause_ms = 0;
+    alo_context_wipe(&s_alo.context);
     // The app learns of a lock it missed before anything else.
     s_alo.send = SEND_STATUS;
     prv_schedule_send(0);
@@ -809,7 +1322,7 @@ enum alo_write_result alo__handle_control(uint8_t *frame, size_t len, bool bonde
   if (len < ALO_CLEAR_HEADER_LEN || len > ALO_FRAME_MAX) {
     return ALO_WRITE_MALFORMED;
   }
-  if (frame[0] == ALO_PROTO_VERSION && frame[1] == ALO_FRAME_SEALED) {
+  if (frame[1] == ALO_FRAME_SEALED) {
     pbl_mutex_lock(&s_lock, PBL_FOREVER);
     uint8_t *plain =
         alo_session_open(&s_alo.session, ALO_CHANNEL_CONTROL, frame, len, &plain_len, &counter);
@@ -831,18 +1344,30 @@ enum alo_write_result alo__handle_control(uint8_t *frame, size_t len, bool bonde
   if (frame[2] == ALO_OP_PAIR_START && s_alo.declines >= MAX_DECLINES) {
     const uint8_t reason = ALO_PAIR_ABORT_DECLINED;
     out = (struct alo_session_output){};
-    out.reply_len = alo_wire_put_clear(out.reply, sizeof(out.reply), ALO_OP_PAIR_ABORT, &reason, 1);
+    out.reply_len = alo_wire_put_clear(out.reply, sizeof(out.reply), ALO_PROTO_V1,
+                                       ALO_OP_PAIR_ABORT, &reason, 1);
   } else if (frame[2] == ALO_OP_AUTH_HELLO && wait) {
     const uint8_t reason = ALO_AUTH_FAIL_WAIT;
     out = (struct alo_session_output){};
-    out.reply_len = alo_wire_put_clear(out.reply, sizeof(out.reply), ALO_OP_AUTH_FAIL, &reason, 1);
+    out.reply_len = alo_wire_put_clear(out.reply, sizeof(out.reply),
+                                       (frame[0] == ALO_PROTO_V2) ? ALO_PROTO_V2 : ALO_PROTO_V1,
+                                       ALO_OP_AUTH_FAIL, &reason, 1);
   } else {
     alo_session_handle_clear(&s_alo.session, frame, len,
                              s_alo.store.paired ? s_alo.store.key : nullptr, alo_is_locked(), &out);
   }
+  const enum alo_session_event event = out.event;
   const struct ui_update update = prv_handle_output(&out);
   pbl_mutex_unlock(&s_lock);
   prv_update_ui(&update);
+  if (event == ALO_SESSION_OPENED) {
+    // A session that took another one's place starts from nothing, listening included.
+    alo_listen_halt(ALO_RECORD_REASON_LINK);
+  }
+  if (event == ALO_SESSION_OPENED || event == ALO_SESSION_PAIRED) {
+    alo_listen_update();
+    alo_sense_update();
+  }
   prv_changed();
   return ALO_WRITE_OK;
 }
@@ -876,9 +1401,16 @@ enum alo_write_result alo__handle_enso(uint8_t *frame, size_t len) {
   return ALO_WRITE_OK;
 }
 
-void alo__handle_disconnected(void) {
+void alo__handle_disconnected(bool left_behind) {
   alo_record_stop(ALO_RECORD_REASON_LINK);
+  alo_listen_halt(ALO_RECORD_REASON_LINK);
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (s_alo.session.open) {
+    s_alo.capture_hint_until_ms = pbl_uptime_ms() + CAPTURE_HINT_MS;
+  }
+  s_alo.watch_pause_ms = 0;
+  s_alo.off_waiting = false;
+  alo_context_wipe(&s_alo.context);
   const bool prompting = (s_alo.session.step != ALO_PAIR_IDLE);
   alo_session_reset(&s_alo.session);
   s_alo.phone_state = 0;
@@ -889,6 +1421,9 @@ void alo__handle_disconnected(void) {
     pbl_delayed_work_cancel(&s_prompt_work);
     main_work_call(alo_ui_pairing_ended, nullptr);
   }
+  alo_signals_wipe();
+  alo_listen_update();
+  alo_sense_link(false, left_behind);
   prv_changed();
 }
 
@@ -940,11 +1475,15 @@ enum alo_error alo_unpair(void) {
     return ALO_ERR_LOCKED; // It would be a way around the lock.
   }
   alo_record_stop(ALO_RECORD_REASON_USER);
+  alo_listen_halt(ALO_RECORD_REASON_DISARMED);
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_alo.send |= SEND_UNPAIR;
   (void)prv_send_pending();
   prv_forget();
   pbl_mutex_unlock(&s_lock);
+  alo_signals_wipe();
+  alo_listen_update();
+  alo_sense_update();
   prv_changed();
   return ALO_OK;
 }
@@ -977,6 +1516,9 @@ void alo_init(void) {
     main_work_call(alo_ui_show_welcome, nullptr);
   }
 #endif
+  alo_signals_init();
+  alo_touch_init();
+  alo_sense_init();
   prv_changed();
 }
 
@@ -1074,7 +1616,19 @@ void alo__fill_info(struct alo_info *info) {
 #ifdef CONFIG_PLATFORM_ROUND
         ALO_FEATURE_ROUND |
 #endif
-        0,
+#ifdef CONFIG_TOUCH_CST816
+        ALO_FEATURE_GLASS |
+#endif
+#ifdef CONFIG_SENSOR_ACCEL
+        ALO_FEATURE_MOTION |
+#endif
+#ifdef CONFIG_SENSOR_IMU_LSM6DSO_DOUBLE_TAP
+        ALO_FEATURE_KNOCK |
+#endif
+#ifdef CONFIG_SERVICE_ALO_LISTEN
+        ALO_FEATURE_LISTEN |
+#endif
+        (ALO_KNOWS_LIGHT ? ALO_FEATURE_LIGHT : 0),
     .os_version = {ALO_OS_VERSION_MAJOR, ALO_OS_VERSION_MINOR, ALO_OS_VERSION_PATCH},
   };
   strncpy(info->fw_version, TINTIN_METADATA.version_tag, sizeof(info->fw_version) - 1);
@@ -1092,8 +1646,11 @@ void alo__fill_info(struct alo_info *info) {
 #ifdef CONFIG_SERVICE_ALO_TEST_RESET
 void alo__test_reset(void) {
   alo_record_stop(ALO_RECORD_REASON_LINK);
+  alo_listen_halt(ALO_RECORD_REASON_LINK);
+  alo_signals_wipe();
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_alo.declines = 0;
+  s_alo.off_until_ms = 0;
   prv_forget();
   pbl_mutex_unlock(&s_lock);
   prv_changed();

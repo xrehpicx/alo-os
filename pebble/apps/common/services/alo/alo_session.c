@@ -12,9 +12,19 @@
 #define PART(_p)  {(_p), sizeof(_p)}
 #define LABEL(_s) {(_s), sizeof(_s) - 1}
 
+//! Handshakes of version 2 that one link gets without ever opening a session. They cost as much as
+//! a pairing, and anybody near can ask.
+#define MAX_HELLOS 8
+
+static void prv_reply_version(struct alo_session_output *out, uint8_t version, uint8_t opcode,
+                              const void *payload, size_t len) {
+  out->reply_len =
+      alo_wire_put_clear(out->reply, sizeof(out->reply), version, opcode, payload, len);
+}
+
 static void prv_reply(struct alo_session_output *out, uint8_t opcode, const void *payload,
                       size_t len) {
-  out->reply_len = alo_wire_put_clear(out->reply, sizeof(out->reply), opcode, payload, len);
+  prv_reply_version(out, ALO_PROTO_V1, opcode, payload, len);
 }
 
 static void prv_wipe_pairing(struct alo_session *s) {
@@ -27,7 +37,7 @@ static void prv_wipe_pairing(struct alo_session *s) {
 }
 
 static void prv_wipe_challenge(struct alo_session *s) {
-  s->challenged = false;
+  s->challenged = 0;
   alo_crypto_wipe(s->next_proof, sizeof(s->next_proof));
   alo_crypto_wipe(s->next_to_watch, sizeof(s->next_to_watch));
   alo_crypto_wipe(s->next_from_watch, sizeof(s->next_from_watch));
@@ -35,6 +45,7 @@ static void prv_wipe_challenge(struct alo_session *s) {
 
 void alo_session_close(struct alo_session *s) {
   s->open = false;
+  s->version = 0;
   alo_crypto_wipe(s->to_watch, sizeof(s->to_watch));
   alo_crypto_wipe(s->from_watch, sizeof(s->from_watch));
 }
@@ -43,6 +54,7 @@ void alo_session_reset(struct alo_session *s) {
   prv_wipe_pairing(s);
   prv_wipe_challenge(s);
   alo_session_close(s);
+  s->hellos = 0;
 }
 
 void alo_session_abort_pairing(struct alo_session *s, enum alo_pair_abort_reason reason,
@@ -205,90 +217,174 @@ static void prv_handle_pairing(struct alo_session *s, uint8_t opcode, const uint
 // -------------------------------------------------------------------------------------------------
 // Opening a session
 
-static void prv_auth_fail(struct alo_session *s, enum alo_auth_fail_reason reason,
+static void prv_auth_fail(struct alo_session *s, uint8_t version, enum alo_auth_fail_reason reason,
                           struct alo_session_output *out) {
   const uint8_t payload = (uint8_t)reason;
 
   prv_wipe_challenge(s);
-  prv_reply(out, ALO_OP_AUTH_FAIL, &payload, sizeof(payload));
+  prv_reply_version(out, version, ALO_OP_AUTH_FAIL, &payload, sizeof(payload));
+}
+
+//! What the keys of a session are made of, and the names they are made with.
+struct prv_schedule {
+  uint8_t ikm[ALO_X25519_LEN + ALO_KEY_LEN];
+  size_t ikm_len;
+  uint8_t salt[ALO_HASH_LEN];
+  const char *auth;
+  const char *to_watch;
+  const char *from_watch;
+};
+static_assert(2 * ALO_NONCE_LEN == ALO_HASH_LEN, "The salt of version 1 is its two nonces");
+
+//! Derives the keys and both proofs. @param[out] watch_mac The one the watch sends.
+static bool prv_derive(struct alo_session *s, const struct prv_schedule *k,
+                       uint8_t watch_mac[ALO_HASH_LEN]) {
+  uint8_t auth[ALO_HASH_LEN];
+  uint8_t host_mac[ALO_HASH_LEN];
+
+  const bool ok =
+      alo_crypto_hkdf(k->ikm, k->ikm_len, k->salt, sizeof(k->salt), k->auth, auth, sizeof(auth)) &&
+      alo_crypto_hkdf(k->ikm, k->ikm_len, k->salt, sizeof(k->salt), k->to_watch, s->next_to_watch,
+                      sizeof(s->next_to_watch)) &&
+      alo_crypto_hkdf(k->ikm, k->ikm_len, k->salt, sizeof(k->salt), k->from_watch,
+                      s->next_from_watch, sizeof(s->next_from_watch)) &&
+      alo_crypto_hmac(auth, sizeof(auth), &(struct alo_bytes)LABEL("watch"), 1, watch_mac) &&
+      alo_crypto_hmac(auth, sizeof(auth), &(struct alo_bytes)LABEL("host"), 1, host_mac);
+  alo_crypto_wipe(auth, sizeof(auth));
+  if (ok) {
+    memcpy(s->next_proof, host_mac, sizeof(s->next_proof));
+  }
+  alo_crypto_wipe(host_mac, sizeof(host_mac));
+  return ok;
 }
 
 static void prv_auth_hello(struct alo_session *s, const uint8_t *host_nonce, const uint8_t *key,
                            struct alo_session_output *out) {
-  uint8_t salt[2 * ALO_NONCE_LEN];
-  uint8_t auth[ALO_HASH_LEN];
+  struct prv_schedule k = {
+    .ikm_len = ALO_KEY_LEN,
+    .auth = "alo1 auth",
+    .to_watch = "alo1 to watch",
+    .from_watch = "alo1 from watch",
+  };
   uint8_t watch_mac[ALO_HASH_LEN];
-  uint8_t host_mac[ALO_HASH_LEN];
   uint8_t payload[ALO_NONCE_LEN + ALO_TAG_LEN];
 
-  memcpy(salt, host_nonce, ALO_NONCE_LEN);
+  memcpy(k.ikm, key, ALO_KEY_LEN);
+  memcpy(k.salt, host_nonce, ALO_NONCE_LEN);
   const bool ok =
-      alo_crypto_random(&salt[ALO_NONCE_LEN], ALO_NONCE_LEN) &&
-      alo_crypto_hkdf(key, ALO_KEY_LEN, salt, sizeof(salt), "alo1 auth", auth, sizeof(auth)) &&
-      alo_crypto_hkdf(key, ALO_KEY_LEN, salt, sizeof(salt), "alo1 to watch", s->next_to_watch,
-                      sizeof(s->next_to_watch)) &&
-      alo_crypto_hkdf(key, ALO_KEY_LEN, salt, sizeof(salt), "alo1 from watch", s->next_from_watch,
-                      sizeof(s->next_from_watch)) &&
-      alo_crypto_hmac(auth, sizeof(auth), &(struct alo_bytes)LABEL("watch"), 1, watch_mac) &&
-      alo_crypto_hmac(auth, sizeof(auth), &(struct alo_bytes)LABEL("host"), 1, host_mac);
-  alo_crypto_wipe(auth, sizeof(auth));
+      alo_crypto_random(&k.salt[ALO_NONCE_LEN], ALO_NONCE_LEN) && prv_derive(s, &k, watch_mac);
+  alo_crypto_wipe(k.ikm, sizeof(k.ikm));
   if (!ok) {
-    prv_auth_fail(s, ALO_AUTH_FAIL_PROOF, out);
+    prv_auth_fail(s, ALO_PROTO_V1, ALO_AUTH_FAIL_PROOF, out);
     return;
   }
-  memcpy(s->next_proof, host_mac, sizeof(s->next_proof));
-  s->challenged = true;
-  memcpy(payload, &salt[ALO_NONCE_LEN], ALO_NONCE_LEN);
+  s->challenged = ALO_PROTO_V1;
+  memcpy(payload, &k.salt[ALO_NONCE_LEN], ALO_NONCE_LEN);
   memcpy(&payload[ALO_NONCE_LEN], watch_mac, ALO_TAG_LEN);
   prv_reply(out, ALO_OP_AUTH_CHALLENGE, payload, sizeof(payload));
+}
+
+//! Version 2: the keys also need a secret that both sides forget at once, so the watch key alone
+//! opens nothing that was recorded before it was stolen.
+static void prv_auth_hello_v2(struct alo_session *s, const uint8_t *hello, const uint8_t *key,
+                              struct alo_session_output *out) {
+  struct prv_schedule k = {
+    .ikm_len = ALO_X25519_LEN + ALO_KEY_LEN,
+    .auth = "alo2 auth",
+    .to_watch = "alo2 to watch",
+    .from_watch = "alo2 from watch",
+  };
+  const uint8_t *host_pub = &hello[ALO_NONCE_LEN];
+  uint8_t priv[ALO_X25519_LEN];
+  uint8_t watch_mac[ALO_HASH_LEN];
+  uint8_t payload[ALO_NONCE_LEN + ALO_X25519_LEN + ALO_TAG_LEN];
+  uint8_t *watch_nonce = payload;
+  uint8_t *watch_pub = &payload[ALO_NONCE_LEN];
+  const struct alo_bytes transcript[] = {
+    LABEL("alo2 session"),      {hello, ALO_NONCE_LEN},      {watch_nonce, ALO_NONCE_LEN},
+    {host_pub, ALO_X25519_LEN}, {watch_pub, ALO_X25519_LEN},
+  };
+
+  if (s->hellos >= MAX_HELLOS) {
+    prv_auth_fail(s, ALO_PROTO_V2, ALO_AUTH_FAIL_WAIT, out);
+    return;
+  }
+  s->hellos++;
+
+  const bool ok = alo_crypto_random(watch_nonce, ALO_NONCE_LEN) &&
+                  alo_crypto_x25519_keypair(priv, watch_pub) &&
+                  alo_crypto_x25519_shared(priv, host_pub, k.ikm) &&
+                  alo_crypto_sha256(transcript, PBL_ARRAY_SIZE(transcript), k.salt);
+  alo_crypto_wipe(priv, sizeof(priv));
+  memcpy(&k.ikm[ALO_X25519_LEN], key, ALO_KEY_LEN);
+  const bool derived = ok && prv_derive(s, &k, watch_mac);
+  alo_crypto_wipe(k.ikm, sizeof(k.ikm));
+  if (!derived) {
+    prv_auth_fail(s, ALO_PROTO_V2, ALO_AUTH_FAIL_PROOF, out);
+    return;
+  }
+  s->challenged = ALO_PROTO_V2;
+  memcpy(&payload[ALO_NONCE_LEN + ALO_X25519_LEN], watch_mac, ALO_TAG_LEN);
+  prv_reply_version(out, ALO_PROTO_V2, ALO_OP_AUTH_CHALLENGE, payload, sizeof(payload));
 }
 
 static void prv_auth_proof(struct alo_session *s, const uint8_t *proof,
                            struct alo_session_output *out) {
   if (!alo_crypto_equal(proof, s->next_proof, sizeof(s->next_proof))) {
-    prv_auth_fail(s, ALO_AUTH_FAIL_PROOF, out);
+    prv_auth_fail(s, s->challenged, ALO_AUTH_FAIL_PROOF, out);
     return;
   }
   memcpy(s->to_watch, s->next_to_watch, sizeof(s->to_watch));
   memcpy(s->from_watch, s->next_from_watch, sizeof(s->from_watch));
   memset(s->rx_counter, 0, sizeof(s->rx_counter));
   memset(s->tx_counter, 0, sizeof(s->tx_counter));
+  s->version = s->challenged;
   s->open = true;
+  s->hellos = 0;
   prv_wipe_challenge(s);
   out->event = ALO_SESSION_OPENED;
 }
 
-static void prv_handle_auth(struct alo_session *s, uint8_t opcode, const uint8_t *payload,
-                            size_t len, const uint8_t *key, struct alo_session_output *out) {
+static void prv_handle_auth(struct alo_session *s, uint8_t version, uint8_t opcode,
+                            const uint8_t *payload, size_t len, const uint8_t *key,
+                            struct alo_session_output *out) {
   if (key == nullptr) {
-    prv_auth_fail(s, ALO_AUTH_FAIL_NOT_PAIRED, out);
-  } else if (opcode == ALO_OP_AUTH_HELLO && len == ALO_NONCE_LEN) {
+    prv_auth_fail(s, version, ALO_AUTH_FAIL_NOT_PAIRED, out);
+  } else if (version == ALO_PROTO_V1 && opcode == ALO_OP_AUTH_HELLO && len == ALO_NONCE_LEN) {
     prv_auth_hello(s, payload, key, out);
-  } else if (opcode == ALO_OP_AUTH_PROOF && len == ALO_TAG_LEN && s->challenged) {
+  } else if (version == ALO_PROTO_V2 && opcode == ALO_OP_AUTH_HELLO &&
+             len == ALO_NONCE_LEN + ALO_X25519_LEN) {
+    prv_auth_hello_v2(s, payload, key, out);
+  } else if (opcode == ALO_OP_AUTH_PROOF && len == ALO_TAG_LEN && s->challenged == version) {
     prv_auth_proof(s, payload, out);
   } else {
-    prv_auth_fail(s, ALO_AUTH_FAIL_PROOF, out);
+    prv_auth_fail(s, version, ALO_AUTH_FAIL_PROOF, out);
   }
 }
 
 void alo_session_handle_clear(struct alo_session *s, const uint8_t *frame, size_t len,
                               const uint8_t *key, bool locked, struct alo_session_output *out) {
+  uint8_t version;
   uint8_t opcode;
   const uint8_t *payload;
   size_t payload_len;
 
   memset(out, 0, sizeof(*out));
-  if (len >= ALO_CLEAR_HEADER_LEN && frame[0] != ALO_PROTO_VERSION) {
-    prv_auth_fail(s, ALO_AUTH_FAIL_VERSION, out);
+  if (len >= ALO_CLEAR_HEADER_LEN && (frame[0] < ALO_PROTO_OLDEST || frame[0] > ALO_PROTO_NEWEST)) {
+    prv_auth_fail(s, ALO_PROTO_OLDEST, ALO_AUTH_FAIL_VERSION, out);
     return;
   }
-  if (!alo_wire_get_clear(frame, len, &opcode, &payload, &payload_len)) {
+  if (!alo_wire_get_clear(frame, len, &version, &opcode, &payload, &payload_len)) {
     return;
   }
   if (opcode >= ALO_OP_PAIR_START && opcode <= ALO_OP_PAIR_ABORT) {
+    if (version != ALO_PROTO_V1) {
+      alo_session_abort_pairing(s, ALO_PAIR_ABORT_VERSION, out);
+      return;
+    }
     prv_handle_pairing(s, opcode, payload, payload_len, key != nullptr, locked, out);
   } else if (opcode >= ALO_OP_AUTH_HELLO && opcode <= ALO_OP_AUTH_FAIL) {
-    prv_handle_auth(s, opcode, payload, payload_len, key, out);
+    prv_handle_auth(s, version, opcode, payload, payload_len, key, out);
   }
   // Anything else, a command above all, is worth nothing in the clear.
 }
@@ -309,7 +405,7 @@ size_t alo_session_seal(struct alo_session *s, enum alo_channel channel, uint8_t
     return 0;
   }
   const uint32_t counter = ++s->tx_counter[channel];
-  alo_wire_put_sealed_header(frame, counter);
+  alo_wire_put_sealed_header(frame, s->version, counter);
   alo_wire_nonce(nonce, ALO_DIR_FROM_WATCH, channel, counter);
   uint8_t *data = &frame[ALO_SEALED_HEADER_LEN];
   if (!alo_crypto_seal(s->from_watch, nonce, frame, ALO_SEALED_HEADER_LEN, data, len, &data[len])) {
@@ -323,7 +419,7 @@ uint8_t *alo_session_open(struct alo_session *s, enum alo_channel channel, uint8
                           size_t len, size_t *plain_len, uint32_t *counter) {
   uint8_t nonce[ALO_GCM_NONCE_LEN];
 
-  if (!s->open || !alo_wire_get_sealed_header(frame, len, counter) ||
+  if (!s->open || !alo_wire_get_sealed_header(frame, len, s->version, counter) ||
       *counter <= s->rx_counter[channel]) {
     return nullptr;
   }

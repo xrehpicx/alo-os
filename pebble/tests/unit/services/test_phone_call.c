@@ -7,6 +7,9 @@
 #include <fff.h>
 #include <pbl_test.h>
 #include <pebble/core/comm_session.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo.h>
+#endif
 #include <pebble/services/notifications/alerts.h>
 #include <pebble/services/phone_call.h>
 #include <pebble/services/phone_call_util.h>
@@ -49,6 +52,26 @@ FAKE_VOID_FUNC(phone_ui_handle_call_start, bool);
 FAKE_VOID_FUNC(phone_ui_handle_call_end, bool, bool);
 FAKE_VOID_FUNC(phone_ui_handle_call_hide);
 FAKE_VOID_FUNC(phone_ui_handle_caller_id, PebblePhoneCaller *);
+
+#ifdef CONFIG_SERVICE_ALO
+void alo_record_stop(enum alo_record_reason reason) {
+}
+
+// What the alo app is told: never who calls.
+static uint8_t s_told[8];
+static int s_num_told;
+void alo_note_call(enum alo_call what, enum alo_call_direction direction) {
+  s_told[s_num_told++ % 8] = (uint8_t)((direction << 4) | what);
+}
+
+static void prv_assert_told(const uint8_t *expected, int count) {
+  pbl_test_assert_eq(s_num_told, count);
+  pbl_test_assert_mem_eq(s_told, expected, (size_t)count);
+  s_num_told = 0;
+}
+#define ASSERT_TOLD(...) \
+  prv_assert_told((const uint8_t[]){__VA_ARGS__}, (int)sizeof((const uint8_t[]){__VA_ARGS__}))
+#endif
 
 ///////////////////////////////////////////////////////////
 // Helpers
@@ -233,3 +256,30 @@ PBL_TEST(phone_call, ancs_hide) {
   prv_call_hide(ANCS_CALL_UID);
   ASSERT_LAST_CALL(phone_ui_handle_call_hide);
 }
+
+#ifdef CONFIG_SERVICE_ALO
+PBL_TEST(phone_call, alo_is_told_what_is_known) {
+  s_num_told = 0;
+  // Over the Pebble protocol the phone tells it all.
+  prv_put_incoming_call_event(PhoneCallSource_PP, true);
+  prv_call_start();
+  prv_call_end();
+  ASSERT_TOLD(ALO_CALL_RINGING, ALO_CALL_ANSWERED, ALO_CALL_ENDED);
+  prv_put_incoming_call_event(PhoneCallSource_PP, true);
+  prv_put_phone_event(PhoneEventType_Missed, PhoneCallSource_PP, ANCS_CALL_UID);
+  ASSERT_TOLD(ALO_CALL_RINGING, ALO_CALL_MISSED);
+  prv_put_phone_event(PhoneEventType_Outgoing, PhoneCallSource_PP, ANCS_CALL_UID);
+  prv_call_start();
+  prv_call_end();
+  ASSERT_TOLD(0x10 | ALO_CALL_RINGING, 0x10 | ALO_CALL_ANSWERED, 0x10 | ALO_CALL_ENDED);
+
+  // An iPhone only says that it stopped ringing: neither answered nor missed is claimed.
+  prv_put_incoming_call_event(PhoneCallSource_ANCS, false);
+  prv_call_hide(ANCS_CALL_UID);
+  ASSERT_TOLD(ALO_CALL_RINGING, ALO_CALL_GONE);
+  // And with the connection lost, nobody knows.
+  prv_put_incoming_call_event(PhoneCallSource_ANCS, false);
+  prv_ancs_disconnect();
+  ASSERT_TOLD(ALO_CALL_RINGING);
+}
+#endif

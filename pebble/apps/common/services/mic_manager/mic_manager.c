@@ -47,11 +47,20 @@ static bool prv_is_app(MicClient client) {
 
 //! alo draws its own recording bar, over more than an app's screen.
 static bool prv_has_banner(MicClient client) {
-  return prv_is_app(client) && (client != MicClientAlo);
+  return prv_is_app(client) && (client != MicClientAlo) && (client != MicClientAloAmbient);
+}
+
+//! Dictation takes the microphone from anyone, and anyone from Ambient, which listens all day.
+static bool prv_can_preempt(MicClient client, MicClient owner) {
+  return (client == MicClientVoiceDictation) ||
+         (owner == MicClientAloAmbient && client != MicClientAloAmbient);
 }
 
 static bool prv_is_allowed(MicClient client) {
 #ifdef CONFIG_SERVICE_ALO
+  if (client == MicClientAloAmbient && !alo_is_listening()) {
+    return false; // Without its dot.
+  }
   return prv_is_app(client) ? alo_allows_recording() : alo_allows_microphone();
 #else
   return true;
@@ -93,7 +102,8 @@ static bool prv_start_locked(MicClient client, MicDataHandlerCB handler, void *c
                              int16_t *buffer, size_t buffer_len, MicManagerPreemptedCb on_preempted,
                              void *preempt_context) {
   // Checked here, under the lock, or a start could slip past mic_manager_stop_forbidden().
-  if (!prv_is_allowed(client) || !mic_source_start(handler, context, buffer, buffer_len)) {
+  if (!prv_is_allowed(client) ||
+      !mic_source_start(handler, context, buffer, buffer_len, client == MicClientAloAmbient)) {
     PBL_LOG_WRN("Mic failed to start for client %u", client);
     return false;
   }
@@ -132,16 +142,16 @@ bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *conte
     return rv;
   }
 
-  if (client != MicClientVoiceDictation) {
-    // Apps never preempt anyone
+  if (!prv_can_preempt(client, s_state.owner) ||
+      (held_for_other && client != MicClientVoiceDictation)) {
+    // Apps never preempt one another
     PBL_LOG_DBG("Mic busy (owner %u, reserved %u), refusing client %u", s_state.owner,
                 s_state.reserved, client);
     prv_unlock();
     return false;
   }
 
-  // Dictation takes the mic away from the app
-  PBL_LOG_DBG("Dictation preempting mic owner %u", s_state.owner);
+  PBL_LOG_DBG("Client %u preempting mic owner %u", client, s_state.owner);
   const MicManagerPreemptedCb preempted_cb = s_state.on_preempted;
   void *preempted_ctx = s_state.preempt_context;
   mic_source_stop();
@@ -169,7 +179,8 @@ bool mic_manager_reserve(MicClient client) {
   }
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const bool rv = !s_state.preempting && !s_state.dictation_active &&
-                  (s_state.owner == MicClientNone) && (s_state.reserved == MicClientNone);
+                  (s_state.owner == MicClientNone || s_state.owner == MicClientAloAmbient) &&
+                  (s_state.reserved == MicClientNone);
   if (rv) {
     s_state.reserved = client;
   }
@@ -227,8 +238,8 @@ MicClient mic_manager_get_owner(void) {
 
 bool mic_manager_is_busy(void) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  const bool busy = (s_state.owner != MicClientNone) || (s_state.reserved != MicClientNone) ||
-                    s_state.dictation_active;
+  const bool busy = (s_state.owner != MicClientNone && s_state.owner != MicClientAloAmbient) ||
+                    (s_state.reserved != MicClientNone) || s_state.dictation_active;
   prv_unlock();
   return busy;
 }

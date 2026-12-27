@@ -32,13 +32,15 @@ struct alo_session {
   uint32_t code;
 
   // Opening a session. The open one keeps working until another proves itself.
-  bool challenged;
+  uint8_t hellos;     //!< Since the link came up or a session opened: each costs the battery.
+  uint8_t challenged; //!< Version of the session being opened, 0 for none.
   uint8_t next_proof[ALO_TAG_LEN];
   uint8_t next_to_watch[ALO_SESSION_KEY_LEN];
   uint8_t next_from_watch[ALO_SESSION_KEY_LEN];
 
   // The open session
   bool open;
+  uint8_t version; //!< ALO_PROTO_V1 or ALO_PROTO_V2, once open.
   uint8_t to_watch[ALO_SESSION_KEY_LEN];
   uint8_t from_watch[ALO_SESSION_KEY_LEN];
   uint32_t rx_counter[ALO_CHANNEL_ENSO + 1];
@@ -83,6 +85,11 @@ void alo_session_abort_pairing(struct alo_session *s, enum alo_pair_abort_reason
 //! Tells the app that the watch key is saved, or could not be.
 void alo_session_key_saved(struct alo_session *s, const uint8_t key[ALO_KEY_LEN], bool saved,
                            struct alo_session_output *out);
+
+//! Whether the open session has forward secrecy, and the messages of version 2.
+static inline bool alo_session_is_v2(const struct alo_session *s) {
+  return s->open && s->version >= ALO_PROTO_V2;
+}
 
 //! Encrypts `len` bytes at `frame + ALO_SEALED_HEADER_LEN`, in place.
 //! @return Length of the frame, 0 without a session.

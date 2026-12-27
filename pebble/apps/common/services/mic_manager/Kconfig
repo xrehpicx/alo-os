@@ -10,6 +10,16 @@ config SERVICE_MIC_MANAGER
 
 if SERVICE_MIC_MANAGER
 
+config SERVICE_MIC_MANAGER_PERIOD_MS
+    int "Microphone period, in milliseconds"
+    range 10 60
+    default 50 if SERVICE_ALO
+    default 20
+    help
+      How much the microphone records between two interrupts. Longer periods
+      wake the CPU up less often, and add as much delay: 50 ms make 20
+      wakeups a second out of 50, for two and a half times the DMA buffer.
+
 config SERVICE_MIC_MANAGER_QUEUE_MAX_MS
     int "Longest microphone queue, in milliseconds"
     range 32 320

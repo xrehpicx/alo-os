@@ -219,6 +219,16 @@ static bool prv_can_hangup(void) {
 }
 
 // Handles the common things when we hide an incoming call
+#ifdef CONFIG_SERVICE_ALO
+//! The call in course was not made here, but the wearer took it or began it.
+static bool s_call_answered;
+static bool s_call_outgoing;
+
+static void prv_tell_alo(enum alo_call what) {
+  alo_note_call(what, s_call_outgoing ? ALO_CALL_OUTGOING : ALO_CALL_INCOMING);
+}
+#endif
+
 static void prv_call_end_common(void) {
   s_call_in_progress = false;
   prv_cancel_call_watchdog();
@@ -247,6 +257,11 @@ static void prv_handle_incoming_call(const PebblePhoneEvent *event) {
   }
 
   s_call_in_progress = true;
+#ifdef CONFIG_SERVICE_ALO
+  s_call_answered = false;
+  s_call_outgoing = false;
+  prv_tell_alo(ALO_CALL_RINGING);
+#endif
   s_call_source = event->source;
   s_call_identifier = event->call_identifier;
 
@@ -270,6 +285,11 @@ static void prv_handle_incoming_call(const PebblePhoneEvent *event) {
 static void prv_handle_outgoing_call(PebblePhoneEvent *event) {
   // Only 1 call at a time is supported
   if (!s_call_in_progress && s_mobile_app_is_connected) {
+#ifdef CONFIG_SERVICE_ALO
+    s_call_answered = false;
+    s_call_outgoing = true;
+    prv_tell_alo(ALO_CALL_RINGING);
+#endif
     phone_ui_handle_outgoing_call(event->caller);
   } else {
     // PBL_LOG_DBG("Ignoring outgoing call. A call is already in progress: %d, "
@@ -279,6 +299,9 @@ static void prv_handle_outgoing_call(PebblePhoneEvent *event) {
 
 static void prv_handle_missed_call(PebblePhoneEvent *event) {
   if (s_call_in_progress) {
+#ifdef CONFIG_SERVICE_ALO
+    prv_tell_alo(ALO_CALL_MISSED);
+#endif
     prv_call_end_common();
     phone_ui_handle_missed_call();
     PBL_ANALYTICS_ADD(phone_call_incoming_count, 1);
@@ -288,6 +311,12 @@ static void prv_handle_missed_call(PebblePhoneEvent *event) {
 }
 
 static void prv_handle_call_start(void) {
+#ifdef CONFIG_SERVICE_ALO
+  if (s_call_in_progress || s_call_outgoing) {
+    s_call_answered = true;
+    prv_tell_alo(ALO_CALL_ANSWERED);
+  }
+#endif
   if (s_call_in_progress) {
     if (prv_call_is_ancs()) {
       // We don't show an ongoing call UI on iOS, so from this service's point of view the call is
@@ -317,11 +346,23 @@ static void prv_handle_call_hide(PebblePhoneEvent *event) {
     return;
   }
 
+#ifdef CONFIG_SERVICE_ALO
+  // All that iOS says: it no longer rings. Answered or declined, it does not say.
+  prv_tell_alo(ALO_CALL_GONE);
+#endif
   prv_call_end_common();
   phone_ui_handle_call_hide();
 }
 
 static void prv_handle_call_end(bool disconnected) {
+#ifdef CONFIG_SERVICE_ALO
+  // With the connection gone, nobody knows how it went on.
+  if ((s_call_in_progress || s_call_outgoing) && !disconnected) {
+    prv_tell_alo(s_call_answered || s_call_outgoing ? ALO_CALL_ENDED : ALO_CALL_GONE);
+  }
+  s_call_answered = false;
+  s_call_outgoing = false;
+#endif
   if (s_call_in_progress) {
     bool call_accepted = false;
 #ifdef CONFIG_SERVICE_BLUETOOTH_HANDSFREE
@@ -456,6 +497,13 @@ void phone_call_service_init() {
 
 void phone_call_answer(void) {
   PBL_LOG_DBG("Call accepted");
+#ifdef CONFIG_SERVICE_ALO
+  if (s_call_in_progress && prv_call_is_ancs()) {
+    // The wearer did it here. Of the end, iOS says nothing.
+    s_call_answered = true;
+    prv_tell_alo(ALO_CALL_ANSWERED);
+  }
+#endif
 
   if (prv_call_is_ancs()) {
     ancs_perform_action(s_call_identifier, PBL_BT_ANCS_ACTION_POSITIVE);

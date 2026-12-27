@@ -24,6 +24,9 @@
 //! Channels of the frames clients receive.
 #define MIC_MANAGER_CHANNELS 1
 
+//! For MicClientAloAmbient, the microphone runs from its slowest clock and lets the CPU sleep
+//! deeper between periods, where the hardware can.
+
 //! Handler for a full frame of captured audio, called on SysWorkq.
 //! @param samples Captured samples, the buffer passed when acquiring.
 //! @param sample_count Number of 16-bit samples in @p samples.
@@ -35,7 +38,8 @@ typedef enum MicClient {
   MicClientVoiceDictation,
   MicClientAppStream,
   MicClientAppCapture,
-  MicClientAlo, //!< alo recordings, which have a recording bar of their own
+  MicClientAlo,        //!< alo recordings, which have a recording bar of their own
+  MicClientAloAmbient, //!< alo while Ambient is on, with a dot. It gives way to anyone.
 } MicClient;
 
 typedef enum MicManagerAppCheck {

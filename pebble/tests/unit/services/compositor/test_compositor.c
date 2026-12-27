@@ -9,6 +9,9 @@
 #include <pebble/applib/graphics/framebuffer.h>
 #include <pebble/applib/graphics/gtypes.h>
 #include <pebble/graphics/draw/gcontext.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo_indicator.h>
+#endif
 #include <pebble/services/compositor/compositor.h>
 #include <pebble/services/compositor/compositor_private.h>
 #include <pebble/ui/modals/modal_manager.h>
@@ -150,16 +153,17 @@ FAKE_VOID_FUNC(modal_manager_mark_dirty);
 
 #ifdef CONFIG_SERVICE_ALO
 static bool s_indicator_visible;
-bool alo_indicator_is_visible(void) {
-  return s_indicator_visible;
+static enum alo_indicator s_indicator = ALO_INDICATOR_BAR;
+enum alo_indicator alo_indicator_due(void) {
+  return s_indicator_visible ? s_indicator : ALO_INDICATOR_NONE;
 }
 //! A strip at the top, as the recording bar.
-FAKE_VOID_FUNC(alo_indicator_draw, GContext *);
-static void prv_draw_strip(GContext *ctx) {
+FAKE_VOID_FUNC(alo_indicator_draw, GContext *, enum alo_indicator);
+static void prv_draw_strip(GContext *ctx, enum alo_indicator which) {
   memset(s_framebuffer_data, 0xf0, 4 * PBL_DISPLAY_WIDTH);
   framebuffer_mark_dirty_rect(compositor_get_framebuffer(), GRect(0, 0, PBL_DISPLAY_WIDTH, 4));
 }
-FAKE_VOID_FUNC(alo_indicator_on_screen);
+FAKE_VOID_FUNC(alo_indicator_on_screen, enum alo_indicator);
 #endif
 
 ModalProperty modal_manager_get_properties(void) {
@@ -967,6 +971,17 @@ PBL_TEST(compositor, indicator_goes_over_every_frame) {
   pbl_test_assert(draws >= 3);
   pbl_test_assert_eq(alo_indicator_on_screen_fake.call_count, draws);
   pbl_test_assert_eq(s_count_display_update, draws + 1);
+}
+
+PBL_TEST(compositor, indicator_dot_is_not_the_bar) {
+  s_indicator_visible = true;
+  s_indicator = ALO_INDICATOR_DOT;
+  compositor_app_render_ready();
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.arg0_val, ALO_INDICATOR_DOT);
+  s_indicator = ALO_INDICATOR_BAR;
+  compositor_app_render_ready();
+  pbl_test_assert_eq(alo_indicator_draw_fake.arg1_val, ALO_INDICATOR_BAR);
+  pbl_test_assert_eq(alo_indicator_on_screen_fake.arg0_val, ALO_INDICATOR_BAR);
 }
 
 PBL_TEST(compositor, microphone_waits_for_the_display) {

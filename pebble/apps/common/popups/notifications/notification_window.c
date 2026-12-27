@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "notification_window.h"
 
@@ -56,6 +57,9 @@
 #include <pebble/services/timeline/timeline.h>
 #include <pebble/services/timeline/timeline_actions.h>
 #include <pebble/services/timeline/timeline_resources.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo.h>
+#endif
 #include <pebble/services/vibes/vibe_client.h>
 #include <pebble/services/vibes/vibe_score.h>
 #include <pebble/shell/system_theme.h>
@@ -1801,6 +1805,13 @@ static void prv_do_notification_vibe(NotificationWindowData *data, Uuid *id) {
   if (!uuid_equal(&item->header.id, id)) {
     prv_log_notification_vibe("current item differs from requested", &item->header.id);
   }
+#ifdef CONFIG_SERVICE_ALO
+  // It can wait: the wearer types.
+  if (alo_softens_alerts() && alo_feel(ALO_FEEL_SOFT)) {
+    alerts_set_notification_vibe_timestamp();
+    return;
+  }
+#endif
   bool did_vibrate = false;
   Uint32List *vibeDurations =
       attribute_get_uint32_list(&item->attr_list, AttributeIdVibrationPattern);
