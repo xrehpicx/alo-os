@@ -140,6 +140,15 @@ development/conventions.md
 
 ```{toctree}
 :hidden:
+:caption: alo os
+
+install-and-pair.md
+alo-ble-protocol.md
+pebble-app-compatibility.md
+```
+
+```{toctree}
+:hidden:
 :caption: System
 
 architecture/index.md

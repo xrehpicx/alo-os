@@ -1,3 +1,22 @@
+# alo os
+
+PebbleOS for **Pebble Round 2** and **Pebble Time 2**, with a direct, encrypted link to the `alo` app
+next to everything the Pebble app does.
+
+- [Install it and connect alo](docs/install-and-pair.md)
+- [What the alo app implements](docs/alo-ble-protocol.md)
+- [How it gets along with the Pebble app](docs/pebble-app-compatibility.md)
+
+Build every bundle with `tools/alo/build_release.sh`, once the environment of the
+[quickstart](docs/getting_started/index.md) is set up.
+
+This is a fork of [PebbleOS](https://github.com/coredevices/PebbleOS) by Core Devices and Google,
+under the same [Apache License 2.0](LICENSE). Changed files say so at the top, and
+`git diff upstream/main` shows every change. `alo os` is not made, checked or supported by Core
+Devices. Their README follows.
+
+---
+
 <p align="center">
   <img src="docs/_static/images/logo.svg" alt="PebbleOS" width="320">
 </p>
