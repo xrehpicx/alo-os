@@ -14,14 +14,15 @@ import struct
 import time
 
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from harness.errors import HarnessError, WatchTimeout
 
 UUID = "A1000001-414C-4F4F-5342-4C45000000{:02X}"
 SERVICE, CONTROL, AUDIO, ENSO, INFO = (UUID.format(i) for i in range(5))
 
-VERSION = 1
+V1, V2 = 1, 2
 CLEAR, SEALED = 0, 1
 CHANNEL = {CONTROL: 1, AUDIO: 2, ENSO: 3}
 TO_WATCH, FROM_WATCH = 1, 2
@@ -37,17 +38,37 @@ class Op:
     GHOST_MODE, MARK, STRIKE_THAT, THE_ASK_STOP = 0x25, 0x26, 0x27, 0x28
     HAPTIC_ALERT, RECORD_STATE, RECORD_STOP, UNPAIR = 0x29, 0x2A, 0x2B, 0x2C
     EVENT_ACK, RESULT, ENSO, OFF_THE_RECORD = 0x2D, 0x2E, 0x2F, 0x30
+    FELT_ACK, NIGHTSTAND, CONTEXT = 0x31, 0x32, 0x33
 
 
 class Result:
-    OK, UNSUPPORTED, INVALID, LOCKED, STALE, QUIET, FAILED = range(7)
+    OK, UNSUPPORTED, INVALID, LOCKED, STALE, QUIET, FAILED, NOT_WORN = range(8)
 
 
 class Abort:
     DECLINED, TIMEOUT, LOCKED, ALREADY_PAIRED, MISMATCH = 1, 2, 3, 4, 5
 
 
-LOCKED, GHOST, RECORDING = 1, 2, 4
+class Phone:
+    """Flags of PHONE_STATE."""
+
+    AMBIENT, MEETING, ASK, PAUSED, WATCH_MIC = 1, 2, 4, 8, 16
+
+
+class Tlv:
+    BODY, DOORSTEP = 0x01, 0x02
+    TITLE, ARTIST, ALBUM, PLAYING = 0x10, 0x11, 0x12, 0x13
+    UNDIVIDED, ALARM, WORKOUT, CALL = 0x20, 0x21, 0x22, 0x23
+
+
+class Body:
+    UNKNOWN, STILL, ON_FEET, WALKING, IN_TRANSIT = 0, 1, 2, 3, 4
+    OFF_WRIST, ON_CHARGER = 6, 7
+
+
+LOCKED, GHOST, RECORDING, CHARGING, QUIET, NEWER, TAKES_LINES = (
+    1 << i for i in range(7)
+)
 
 
 def hkdf(ikm, salt, info, length=32):
@@ -64,8 +85,15 @@ def nonce(direction, channel, counter):
 
 
 def parse_status(p):
-    flags, battery, pending, epoch, stream, utc, mono = struct.unpack("<HBBIHQQ", p)
-    return {
+    flags, battery, pending, epoch, stream, utc, mono = struct.unpack_from(
+        "<HBBIHQQ", p
+    )
+    assert len(p) in (26, 30)
+    extra = {}
+    if len(p) == 30:
+        extra = {"body": p[26], "listening": p[27]}
+        assert p[28:] == bytes(2)
+    return extra | {
         "flags": flags,
         "battery": battery,
         "pending": pending,
@@ -88,16 +116,53 @@ def parse_event(p):
     return fields
 
 
+def parse_context(p):
+    """The wall clock and the TLVs, by type."""
+    (utc,) = struct.unpack_from("<Q", p)
+    tlvs, i = {}, 8
+    while i < len(p):
+        kind, length = p[i], p[i + 1]
+        tlvs[kind] = p[i + 2 : i + 2 + length]
+        assert len(tlvs[kind]) == length
+        i += 2 + length
+    return utc, tlvs
+
+
+def parse_record_state(p):
+    stream, on, reason, codec, _, rate, samples, utc, mono = struct.unpack_from(
+        "<HBBBBHHQQ", p
+    )
+    state = {
+        "stream": stream,
+        "on": on,
+        "reason": reason,
+        "codec": codec,
+        "rate": rate,
+        "samples": samples,
+        "utc_ms": utc,
+        "mono_ms": mono,
+    }
+    if len(p) == 28:
+        state |= {"kind": p[26], "source": p[27]}
+    return state
+
+
+def make_line(page, text, ttl_min=60):
+    return struct.pack("<BBH", page, 0, ttl_min) + text.encode()
+
+
 def make_enso(beats, day, ttl_min=60, style=0, accent=0xC0):
     return struct.pack("<BBBBIHH", 1, style, accent, 0, day, ttl_min, 0) + bytes(beats)
 
 
 class AloApp:
-    """An alo app on ``link``, a connected ``BleLink``."""
+    """An alo app on ``link``, a connected ``BleLink``, that speaks version
+    ``version`` of the protocol."""
 
-    def __init__(self, link, key=None):
+    def __init__(self, link, key=None, version=V2):
         self.link = link
         self.key = key
+        self.version = version
         self.clear = queue.Queue()
         self.messages = queue.Queue()
         self.audio = []
@@ -132,10 +197,11 @@ class AloApp:
 
     def _received(self, uuid, frame):
         self.raw.append((uuid, frame))
-        assert frame[0] == VERSION
         if frame[1] == CLEAR:
+            assert frame[0] == (V1 if frame[2] <= Op.PAIR_ABORT else self.version)
             self.clear.put((frame[2], frame[3:]))
             return
+        assert frame[0] == self.version
         (counter,) = struct.unpack_from("<I", frame, 2)
         assert counter > self._rx[uuid], "a counter went backwards"
         self._rx[uuid] = counter
@@ -152,13 +218,14 @@ class AloApp:
         return self.link.write_value(SERVICE, uuid, frame, timeout)
 
     def send_clear(self, opcode, payload=b""):
-        return self.write(bytes([VERSION, CLEAR, opcode]) + payload)
+        version = V1 if opcode <= Op.PAIR_ABORT else self.version
+        return self.write(bytes([version, CLEAR, opcode]) + payload)
 
     def seal(self, plain, uuid=CONTROL, counter=None):
         if counter is None:
             self._tx[uuid] += 1
             counter = self._tx[uuid]
-        header = bytes([VERSION, SEALED]) + struct.pack("<I", counter)
+        header = bytes([self.version, SEALED]) + struct.pack("<I", counter)
         return header + AESGCM(self.keys[0]).encrypt(
             nonce(TO_WATCH, CHANNEL[uuid], counter), plain, header
         )
@@ -193,6 +260,26 @@ class AloApp:
             timeout,
         )
         return answer[1]
+
+    def phone_state(self, *flags):
+        return self.command(Op.PHONE_STATE, struct.pack("<H", sum(flags)))
+
+    def context(self, kind, timeout=15):
+        """The TLVs of the next CONTEXT that has one of ``kind``."""
+        return parse_context(
+            self.wait(Op.CONTEXT, lambda p: kind in parse_context(p)[1], timeout)
+        )[1]
+
+    def pending(self, opcode):
+        """What is there already, without waiting."""
+        found = []
+        while True:
+            try:
+                kind, payload = self.messages.get_nowait()
+            except queue.Empty:
+                return found
+            if kind == opcode:
+                found.append(payload)
 
     def push_enso(self, payload):
         assert self.write(self.seal(payload, ENSO), ENSO) is None
@@ -260,16 +347,31 @@ class AloApp:
         Returns the watch's status, or the reason it refused."""
         self.subscribe()
         host_nonce = os.urandom(16)
-        assert self.send_clear(Op.AUTH_HELLO, host_nonce) is None
+        ephemeral = x25519.X25519PrivateKey.generate()
+        host_pub = ephemeral.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        hello = host_nonce + (host_pub if self.version == V2 else b"")
+        assert self.send_clear(Op.AUTH_HELLO, hello) is None
         opcode, payload = self.wait_clear(Op.AUTH_CHALLENGE, Op.AUTH_FAIL)
         if opcode == Op.AUTH_FAIL:
             return payload[0]
-        salt = host_nonce + payload[:16]
-        auth = hkdf(self.key, salt, b"alo1 auth")
-        genuine = payload[16:] == mac(auth, b"watch")[:16]
+        watch_nonce, proof = payload[:16], payload[-16:]
+        if self.version == V2:
+            watch_pub = payload[16:48]
+            secret = (
+                ephemeral.exchange(x25519.X25519PublicKey.from_public_bytes(watch_pub))
+                + self.key
+            )
+            salt = hashlib.sha256(
+                b"alo2 session" + host_nonce + watch_nonce + host_pub + watch_pub
+            ).digest()
+            label = b"alo2 "
+        else:
+            secret, salt, label = self.key, host_nonce + watch_nonce, b"alo1 "
+        auth = hkdf(secret, salt, label + b"auth")
+        genuine = proof == mac(auth, b"watch")[:16]
         self.keys = (
-            hkdf(self.key, salt, b"alo1 to watch", 16),
-            hkdf(self.key, salt, b"alo1 from watch", 16),
+            hkdf(secret, salt, label + b"to watch", 16),
+            hkdf(secret, salt, label + b"from watch", 16),
         )
         self._tx = dict.fromkeys(self._tx, 0)
         self._rx = dict.fromkeys(self._rx, 0)
@@ -284,6 +386,7 @@ class AloApp:
         proto, board, platform, state, features = struct.unpack_from("<BBBBI", value)
         return {
             "proto": proto,
+            "newest": value[11],
             "board": board,
             "platform": platform,
             "state": state,
@@ -312,4 +415,11 @@ def wait_state(dut, timeout=10, **wanted):
         time.sleep(0.2)
 
 
-__all__ = ["AloApp", "InvalidTag", "make_enso", "wait_state", "watch_state"]
+__all__ = [
+    "AloApp",
+    "InvalidTag",
+    "make_enso",
+    "make_line",
+    "wait_state",
+    "watch_state",
+]
