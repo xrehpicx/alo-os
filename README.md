@@ -6,6 +6,7 @@ next to everything the Pebble app does.
 - [Install it and connect alo](docs/install-and-pair.md)
 - [What the alo app implements](docs/alo-ble-protocol.md)
 - [How it gets along with the Pebble app](docs/pebble-app-compatibility.md)
+- [What was never tried on a watch, and what it may cost the battery](docs/alo-hardware-status.md)
 
 Build every bundle with `tools/alo/build_release.sh`, once the environment of the
 [quickstart](docs/getting_started/index.md) is set up.

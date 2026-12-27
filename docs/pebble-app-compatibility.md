@@ -1,6 +1,6 @@
 # alo os and the Pebble app
 
-What `alo os` 0.1 means for the Pebble (Repebble) iPhone app, from reading its source: `mobileapp`
+What `alo os` means for the Pebble (Repebble) iPhone app, from reading its source: `mobileapp`
 at `e806799`, 22 December 2026, with the parts that matter checked again in the released 2.2.0.5.
 **None of this was tried with a real iPhone or watch yet.** The emulator tests named below use a
 simulated phone.
@@ -14,7 +14,7 @@ simulated phone.
 | Opens PPoGATT on the watch's service `40000000-…` | Not changed, same attribute handles | `test_ppogatt.py`, `test_pebble_services_keep_their_handles` |
 | Pebble Protocol: time, notifications, health, music, calls | Not changed | `test_system_endpoints.py`, `test_time_endpoint.py`, `test_blobdb_endpoints.py`, `test_ancs.py`, `test_ams.py` |
 | Installs apps and watchfaces, AppMessage, PebbleKit JS | Not changed. **No function was added to the app SDK**: its table is shared with PebbleOS, and a number we take could be another function there | `test_app_install.py`, `test_app_endpoints.py` |
-| Reads the version of the firmware | `v4.48.0-alo-os-0.1.0-dirty` fits its pattern, as 4.48.0 | `tools/tests/test_alo_tools.py` |
+| Reads the version of the firmware | `v4.48.0-alo-os-0.2.0-dirty` fits its pattern, as 4.48.0 | `tools/tests/test_alo_tools.py` |
 | Sideloads `.pbz` | Same bundle format, made by the same tools | Bundles compared with those of v4.48.4 |
 
 The `alo` service comes after all others, so that a phone which remembers the watch's services from
@@ -88,7 +88,7 @@ install a new recovery firmware if the Pebble app sends one, and still does.
 
 ## 4. Based on a development version
 
-`alo os` 0.1 is based on PebbleOS `main` at `70b6c051b`, 1,402 commits after 4.48.0, and not on
+`alo os` is based on PebbleOS `main` at `70b6c051b`, 1,402 commits after 4.48.0, and not on
 release 4.48.4. `obelix@pvt2` and the parts of the touch and microphone code this builds on are only
 there. It is what nightly users run, and less tested than a release. Settings written by it are
 made to be readable by releases, according to their sources; we did not try going back.

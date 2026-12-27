@@ -145,6 +145,7 @@ development/conventions.md
 install-and-pair.md
 alo-ble-protocol.md
 pebble-app-compatibility.md
+alo-hardware-status.md
 ```
 
 ```{toctree}

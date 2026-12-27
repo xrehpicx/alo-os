@@ -5,7 +5,8 @@ your Pebble does today keeps working, and you can go back at any time.
 
 **You do not need it to use `alo` with a Pebble.** With the PebbleOS that came on your watch, `alo`
 works through the Pebble app. `alo os` adds touch on the watchface, one-tap recording with a red REC
-bar, marks you can make away from your phone, and a Privacy Lock on your wrist.
+bar, marks you can make away from your phone, recording and marking without a free hand, and a
+Privacy Lock on your wrist.
 
 It runs on **Pebble Round 2** and **Pebble Time 2**. This is an early version: put it on a watch you
 can do without for an evening.
@@ -124,6 +125,44 @@ cannot be hidden. Recording only starts on the watch, by you: nobody can start i
 
 Touches on a sleeping screen do nothing, so a sleeve cannot start a recording.
 
+These work with **any** watchface:
+
+| Do | What happens |
+| --- | --- |
+| Raise the watch to your mouth and hold it there | Starts recording. Lower your arm to send |
+| Twist your wrist sharply, out and back | Throws away the recording you are making, or just made |
+| Tap the glass twice, while Ambient or a meeting is on | Marks this moment. Works away from the phone too |
+| Knock twice on the case (Pebble Time 2), at the same times | The same |
+| Rest your palm on the screen for a second, then lift it | Off the record: pauses Ambient for 15 minutes |
+
+You feel what happened: a **tick** is a mark, a **click** is a microphone that opens, a **thud** is one
+that closes. No recording starts without its click, not even with vibrations turned off. Two ticks
+mean that nothing was kept, or that it did not work. The watch only says **Paused** once your iPhone
+paused as well.
+
+With water on the glass, taps and palms are ignored for a few seconds.
+
+### While Ambient is on
+
+If you let `alo` use the watch's microphone for Ambient, there is a small **red dot** at the top of the
+screen for as long as it may listen. It listens for a tenth of each second, and longer while someone
+speaks. It stops by itself with the Privacy Lock, in Ghost Mode, when you take the watch off, when you
+sleep, on the charger, and when Ambient ends.
+
+The watch also tells `alo` what goes with the day: whether you walk or sit still, the song that plays,
+that a call began, that you left notifications alone. Never from whom, or in which app, and never that
+you slept. It does so **only** while Ambient is on. What happens while it is off, or while the watch is
+locked, is gone.
+
+### And by itself
+
+- On the charger in the evening, it shows the time in a closed ring, with one line from `alo`.
+- When you get up in the morning, it shows one line, once.
+- It buzzes twice when you walk away from your phone.
+- While you type, notifications are a faint tick. Calls and alarms are as always.
+- The ring on the **alo** watchface is drawn by how you moved and how light it was. That part never
+  leaves the watch.
+
 To do it from any watchface, hold a button: **Settings → Quick Launch** has **alo Record**, **alo
 Mark** and **alo Privacy Lock**.
 
@@ -132,6 +171,7 @@ In **Settings → alo** on the watch:
 - **Privacy Lock** turns the microphone off for everything but phone calls, and empties the ring
   around the time. You can lock on the watch. To unlock, open `alo`.
 - **Ghost Mode** stops recording and leaves the rest on.
+- **Raise to Talk** is recording by raising your arm. Turn it off if it records when you drink.
 - **Watchface Mic** lets other watchfaces use the microphone. It is off.
 - **Forget alo** ends the connection for good.
 
