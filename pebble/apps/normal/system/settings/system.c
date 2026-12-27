@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "system.h"
 
@@ -20,6 +21,7 @@
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/time.h>
+#include <pbl/version.h>
 
 #include <pebble/applib/app_malloc.h>
 #include <pebble/applib/graphics/fonts.h>
@@ -58,6 +60,9 @@
 enum {
   SystemInformationItemBtAddress = 0,
   SystemInformationItemFirmware,
+#ifdef CONFIG_SERVICE_ALO
+  SystemInformationItemAloOs,
+#endif
   SystemInformationItemLanguage,
   SystemInformationItemRecovery,
   SystemInformationItemBootloader,
@@ -134,6 +139,23 @@ typedef struct SystemCertificationData {
   char model_buffer[MFG_INFO_MODEL_STRING_LENGTH];
 } SystemCertificationData;
 
+#ifdef CONFIG_SERVICE_ALO
+//! The board revision, to pick the right bundle by. The factory's Hardware line has a part number.
+#if defined(CONFIG_BOARD_GETAFIX_DVT)
+#define ALO_BOARD_NAME "dvt"
+#elif defined(CONFIG_BOARD_GETAFIX_DVT2)
+#define ALO_BOARD_NAME "dvt2"
+#elif defined(CONFIG_BOARD_OBELIX_DVT)
+#define ALO_BOARD_NAME "dvt"
+#elif defined(CONFIG_BOARD_OBELIX_PVT)
+#define ALO_BOARD_NAME "pvt"
+#elif defined(CONFIG_BOARD_OBELIX_PVT2)
+#define ALO_BOARD_NAME "pvt2"
+#else
+#define ALO_BOARD_NAME "emulator"
+#endif
+#endif
+
 typedef struct SystemInformationData {
   FirmwareMetadata recovery_fw_metadata;
   char bt_mac_addr[PBL_BT_ADDR_FMT_BUFFER_SIZE];
@@ -145,6 +167,10 @@ typedef struct SystemInformationData {
   char uptime_string[16]; // "xxd xxh xxm xxs"
   char const *subtitle_text[SystemInformationItem_Count];
   char language_string[16];
+#ifdef CONFIG_SERVICE_ALO
+  char firmware_string[sizeof(TINTIN_METADATA.version_tag)];
+  char alo_os_string[32];
+#endif
 } SystemInformationData;
 
 typedef struct SettingsSystemData {
@@ -225,6 +251,9 @@ static ConfirmationDialog *prv_settings_confirm(const char *title, const char *t
 static const char *s_information_titles[SystemInformationItem_Count] = {
   [SystemInformationItemBtAddress] = pbl_i18n_noop("BT Address"),
   [SystemInformationItemFirmware] = pbl_i18n_noop("Firmware"),
+#ifdef CONFIG_SERVICE_ALO
+  [SystemInformationItemAloOs] = "alo os",
+#endif
   [SystemInformationItemLanguage] = pbl_i18n_noop("Language"),
   [SystemInformationItemRecovery] = pbl_i18n_noop("Recovery"),
   [SystemInformationItemBootloader] = pbl_i18n_noop("Bootloader"),
@@ -326,6 +355,18 @@ static void prv_information_window_push(SettingsSystemData *data) {
   info->subtitle_text[SystemInformationItemFirmware] =
       (char *)(strlen(TINTIN_METADATA.version_tag) >= 2 ? TINTIN_METADATA.version_tag
                                                         : TINTIN_METADATA.version_short);
+#ifdef CONFIG_SERVICE_ALO
+  // The suffix that tells the Pebble app to leave the firmware alone is not for the wearer.
+  strncpy(info->firmware_string, TINTIN_METADATA.version_tag, sizeof(info->firmware_string) - 1);
+  char *const suffix = strstr(info->firmware_string, "-alo-os-");
+  if (suffix != nullptr) {
+    *suffix = '\0';
+  }
+  info->subtitle_text[SystemInformationItemFirmware] = info->firmware_string;
+  snprintf(info->alo_os_string, sizeof(info->alo_os_string), "%s, %s, slot %d", ALO_OS_VERSION,
+           ALO_BOARD_NAME, TINTIN_METADATA.is_slot_0 ? 0 : 1);
+  info->subtitle_text[SystemInformationItemAloOs] = info->alo_os_string;
+#endif
   info->subtitle_text[SystemInformationItemLanguage] = info->language_string;
   info->subtitle_text[SystemInformationItemRecovery] = info->recovery_version_string;
   info->subtitle_text[SystemInformationItemBootloader] = info->boot_version_string;

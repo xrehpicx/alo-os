@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -24,6 +25,9 @@ typedef enum {
   SettingsMenuItemHealth,
   SettingsMenuItemThemes,
   SettingsMenuItemActivity,
+#ifdef CONFIG_SERVICE_ALO
+  SettingsMenuItemAlo,
+#endif
   SettingsMenuItemSystem,
   SettingsMenuItem_Count,
   SettingsMenuItem_Invalid

@@ -34,6 +34,38 @@
       "md_fn": "kickstart_get_app_info"
     },
     {
+      "id": -210,
+      "enum": "ALO_FACE",
+      "md_fn": "alo_face_get_app_info",
+      "ifdefs": [
+        "CONFIG_SERVICE_ALO"
+      ]
+    },
+    {
+      "id": -211,
+      "enum": "ALO_RECORD",
+      "md_fn": "alo_record_get_app_info",
+      "ifdefs": [
+        "CONFIG_SERVICE_ALO"
+      ]
+    },
+    {
+      "id": -212,
+      "enum": "ALO_MARK",
+      "md_fn": "alo_mark_get_app_info",
+      "ifdefs": [
+        "CONFIG_SERVICE_ALO"
+      ]
+    },
+    {
+      "id": -213,
+      "enum": "ALO_LOCK",
+      "md_fn": "alo_lock_get_app_info",
+      "ifdefs": [
+        "CONFIG_SERVICE_ALO"
+      ]
+    },
+    {
       "id": -2,
       "enum": "LOW_POWER_FACE",
       "md_fn": "low_power_face_get_app_info"

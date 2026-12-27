@@ -1,7 +1,9 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "activity_tracker.h"
+#include "alo.h"
 #include "bluetooth.h"
 #include "display.h"
 #include "health.h"
@@ -29,6 +31,9 @@ static const SettingsModuleGetMetadata s_submodule_registry[] = {
   [SettingsMenuItemTimeline] = settings_timeline_get_info,
   [SettingsMenuItemHealth] = settings_health_get_info,
   [SettingsMenuItemActivity] = settings_activity_tracker_get_info,
+#ifdef CONFIG_SERVICE_ALO
+  [SettingsMenuItemAlo] = settings_alo_get_info,
+#endif
   [SettingsMenuItemQuickLaunch] = settings_quick_launch_get_info,
   [SettingsMenuItemDateTime] = settings_time_get_info,
   [SettingsMenuItemDisplay] = settings_display_get_info,
