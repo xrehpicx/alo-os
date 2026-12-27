@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -248,6 +249,13 @@ typedef void (*CompositorFrozenCallback)(void *data);
  * @param data Passed to @p callback.
  */
 void compositor_freeze(CompositorFrozenCallback callback, void *data);
+
+/**
+ * @brief Send a whole new frame of what is on the screen.
+ *
+ * For what is drawn over every frame, when it comes or goes. On Main.
+ */
+void compositor_redraw(void);
 
 /**
  * @brief Resume pushing frames to the display, undoing compositor_freeze().

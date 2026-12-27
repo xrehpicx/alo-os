@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/syscall.h>
@@ -23,6 +24,9 @@
 #include <pebble/process_management/app_manager.h>
 #include <pebble/process_management/process_manager.h>
 #include <pebble/process_state/app_state/app_state.h>
+#ifdef CONFIG_SERVICE_ALO
+#include <pebble/services/alo/alo_indicator.h>
+#endif
 #include <pebble/services/compositor/compositor.h>
 #include <pebble/services/compositor/compositor_display.h>
 #include <pebble/shell/prefs.h>
@@ -362,7 +366,35 @@ static void prv_notify_frozen(void) {
   callback(s_frozen_callback_data);
 }
 
+#ifdef CONFIG_SERVICE_ALO
+//! Whether the frame being sent, or sent last, has the recording bar.
+static bool s_frame_has_indicator;
+
+//! Draws the recording bar over whatever this frame shows, so that nothing covers it.
+static void prv_draw_indicator(void) {
+  s_frame_has_indicator = alo_indicator_is_visible();
+  if (!s_frame_has_indicator) {
+    return;
+  }
+  GContext *ctx = system_ui_get_graphics_context();
+  static GDrawState prev_state;
+
+  prev_state = ctx->draw_state;
+  ctx->draw_state.clip_box = GRect(0, 0, PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT);
+  ctx->draw_state.drawing_box = ctx->draw_state.clip_box;
+  alo_indicator_draw(ctx);
+  ctx->draw_state = prev_state;
+}
+#endif
+
 PBL_T_STATIC void prv_handle_display_update_complete(bool success) {
+#ifdef CONFIG_SERVICE_ALO
+  if (!success) {
+    s_frame_has_indicator = false;
+  } else if (s_frame_has_indicator && !compositor_display_update_in_progress()) {
+    alo_indicator_on_screen();
+  }
+#endif
   if (!success) {
     // The rows never reached the panel, so the next app frame must be sent whole
     s_flush_failed = true;
@@ -393,6 +425,9 @@ PBL_T_STATIC void prv_handle_display_update_complete(bool success) {
 static void prv_compositor_flush(void) {
   PBL_ASSERT_TASK(PebbleTask_Main);
 
+#ifdef CONFIG_SERVICE_ALO
+  prv_draw_indicator();
+#endif
   // Stop the framebuffer_prepare performance timer. This timer was started when the client
   // first posted the render event to the system.
   compositor_display_update(prv_handle_display_update_complete);
@@ -645,6 +680,19 @@ void compositor_transition(const CompositorTransition *compositor_animation) {
     // Now wait for the ready event.
     s_state = CompositorState_AppTransitionPending;
   }
+}
+
+void compositor_redraw(void) {
+  PBL_ASSERT_TASK(PebbleTask_Main);
+
+  // What was drawn over the last frame is not in the app's framebuffer: start from a whole one.
+  s_app_framebuffer_mirrored = false;
+  if (s_state == CompositorState_Modal) {
+    modal_manager_mark_dirty();
+  } else if (s_state == CompositorState_App || s_state == CompositorState_AppAndModal) {
+    prv_send_app_render_request();
+  }
+  // A transition ends with a whole frame of its own.
 }
 
 FrameBuffer *compositor_get_framebuffer(void) {
