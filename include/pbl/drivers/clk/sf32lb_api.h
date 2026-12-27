@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -23,5 +24,19 @@ int pbl_clk_sf32lb_deepwfi_hold(void);
 
 /** @brief Release a hold taken with pbl_clk_sf32lb_deepwfi_hold(). */
 void pbl_clk_sf32lb_deepwfi_release(void);
+
+/**
+ * @brief Keep an audio block and its DMA running in deep WFI, on SF32LB52.
+ *
+ * Its deep WFI divides clk_hpsys down to 4 MHz and gates what the CPU does not use, which starves
+ * them. This has it stay at 48 MHz, with the clocks forced on. Counted: balance each call with
+ * pbl_clk_sf32lb_deepwfi_audio_release().
+ *
+ * @return 0, or -ENOTSUP on other series.
+ */
+int pbl_clk_sf32lb_deepwfi_audio_hold(void);
+
+/** @brief Release a hold taken with pbl_clk_sf32lb_deepwfi_audio_hold(). */
+void pbl_clk_sf32lb_deepwfi_audio_release(void);
 
 /** @} */

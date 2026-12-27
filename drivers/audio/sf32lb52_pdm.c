@@ -1,10 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <errno.h>
 
 #include <pbl/devicetree.h>
 #include <pbl/drivers/audio/sf32lb52.h>
+#ifdef CONFIG_AUDIO_SF32LB52_PDM_LOW_POWER
+#include <pbl/drivers/clk/sf32lb_api.h>
+#endif
 #include <pbl/kernel/cache.h>
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/irq.h>
@@ -84,6 +88,12 @@ static const struct prv_rate s_rates[] = {
   {32000U, 6U, 25U, false, false},
   {48000U, 4U, 25U, true, false},
 };
+
+#ifdef CONFIG_AUDIO_SF32LB52_PDM_LOW_POWER
+// 0.8 MHz, where many digital microphones enter a mode that draws about half. Half as much
+// oversampling needs the steeper filter.
+static const struct prv_rate s_low_power_16k = {16000U, 12U, 25U, true, false};
+#endif
 #endif
 
 static const struct pbl_audio_sf32lb52_pdm *prv_dev(const struct pbl_audio_dai *dai) {
@@ -98,6 +108,34 @@ static const struct prv_rate *prv_find_rate(uint32_t rate) {
   }
 
   return nullptr;
+}
+
+static const struct prv_rate *prv_stream_rate(const struct pbl_audio_stream *stream) {
+#ifdef CONFIG_AUDIO_SF32LB52_PDM_LOW_POWER
+  if (stream->low_power && stream->rate == s_low_power_16k.rate) {
+    return &s_low_power_16k;
+  }
+#endif
+
+  return prv_find_rate(stream->rate);
+}
+
+//! How deep the CPU may sleep between periods. Deep sleep stops the PDM and its DMA in any case.
+static void prv_block_idle(const struct pbl_audio_sf32lb52_pdm *pdm, bool low_power) {
+  pdm->state->deepwfi = false;
+#ifdef CONFIG_AUDIO_SF32LB52_PDM_LOW_POWER
+  pdm->state->deepwfi = low_power && pbl_clk_sf32lb_deepwfi_audio_hold() == 0;
+#endif
+  pbl_idle_state_block(pdm->state->deepwfi ? SOC_SF32LB_IDLE_DEEPSLEEP : SOC_SF32LB_IDLE_DEEPWFI);
+}
+
+static void prv_release_idle(const struct pbl_audio_sf32lb52_pdm *pdm) {
+  pbl_idle_state_release(pdm->state->deepwfi ? SOC_SF32LB_IDLE_DEEPSLEEP : SOC_SF32LB_IDLE_DEEPWFI);
+#ifdef CONFIG_AUDIO_SF32LB52_PDM_LOW_POWER
+  if (pdm->state->deepwfi) {
+    pbl_clk_sf32lb_deepwfi_audio_release();
+  }
+#endif
 }
 
 static uint32_t prv_gain_reg(int32_t gain_mdb) {
@@ -229,7 +267,7 @@ static int prv_hw_start(const struct pbl_audio_sf32lb52_pdm *pdm,
   }
 
   pbl_writel(pbl_readl(REG(CFG0)) & ~PDM_CFG0_PDMCOREEN, REG(CFG0));
-  prv_configure(pdm, prv_find_rate(stream->rate), stream->channels);
+  prv_configure(pdm, prv_stream_rate(stream), stream->channels);
   pbl_writel((pbl_readl(REG(HPF_CFG)) & ~(PDM_HPF_CFG_HPF_BYPASS | PDM_HPF_CFG_HPF_COEFF_MASK)) |
                  PBL_FIELD_PREP(PDM_HPF_CFG_HPF_COEFF_MASK, HPF_COEFF),
              REG(HPF_CFG));
@@ -293,11 +331,11 @@ static int prv_start(const struct pbl_audio_dai *dai, enum pbl_audio_dir dir,
     return -EINVAL;
   }
 
-  pbl_idle_state_block(SOC_SF32LB_IDLE_DEEPWFI);
+  prv_block_idle(pdm, stream->low_power);
 
   ret = prv_powered_start(pdm, stream, mute ? GAIN_MIN_MDB : gain_mdb);
   if (ret != 0) {
-    pbl_idle_state_release(SOC_SF32LB_IDLE_DEEPWFI);
+    prv_release_idle(pdm);
   }
 
   return ret;
@@ -310,7 +348,7 @@ static int prv_stop(const struct pbl_audio_dai *dai, enum pbl_audio_dir dir) {
   prv_hw_stop(pdm);
   ret = pbl_clk_disable(&pdm->clk);
 
-  pbl_idle_state_release(SOC_SF32LB_IDLE_DEEPWFI);
+  prv_release_idle(pdm);
 
   return ret;
 }

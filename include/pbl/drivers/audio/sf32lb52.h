@@ -1,8 +1,10 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <pbl/drivers/audio/driver.h>
@@ -27,6 +29,7 @@
 /** @cond INTERNAL_HIDDEN */
 struct pbl_audio_sf32lb52_pdm_state {
   uint32_t ring_bytes;
+  bool deepwfi; //!< The clocks are held, and the CPU may enter deep WFI.
 };
 /** @endcond */
 

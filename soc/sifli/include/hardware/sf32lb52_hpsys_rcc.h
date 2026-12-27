@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #pragma once
 
@@ -22,6 +23,7 @@
 #define SF32LB52_HPSYS_RCC_DLL2CR_OFFSET  0x0030
 #define SF32LB52_HPSYS_RCC_HRCCAL1_OFFSET 0x0034
 #define SF32LB52_HPSYS_RCC_HRCCAL2_OFFSET 0x0038
+#define SF32LB52_HPSYS_RCC_DBGR_OFFSET    0x0040
 #define SF32LB52_HPSYS_RCC_DWCFGR_OFFSET  0x0044
 
 /* Register bit definitions */
@@ -58,6 +60,9 @@
 
 #define HPSYS_RCC_HRCCAL2_HRC_CNT_MASK PBL_GENMASK(15, 0)
 #define HPSYS_RCC_HRCCAL2_HXT_CNT_MASK PBL_GENMASK(31, 16)
+
+/* Keeps the clocks of HPSYS on in deep WFI */
+#define HPSYS_RCC_DBGR_FORCE_HP PBL_BIT(4)
 
 #define HPSYS_RCC_DWCFGR_HDIV_MASK    PBL_GENMASK(7, 0)
 #define HPSYS_RCC_DWCFGR_PDIV1_MASK   PBL_GENMASK(10, 8)

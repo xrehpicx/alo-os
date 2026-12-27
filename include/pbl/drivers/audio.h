@@ -160,6 +160,11 @@ struct pbl_audio_stream {
   pbl_audio_period_cb period_done;
   /** Callback argument. */
   void *arg;
+  /**
+   * Whether current matters more than quality. A driver that can, clocks a microphone slower and
+   * lets the CPU sleep deeper between periods. The others ignore it.
+   */
+  bool low_power;
 };
 
 /** @brief What a device can do. */

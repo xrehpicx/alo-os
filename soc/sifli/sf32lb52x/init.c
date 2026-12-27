@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2025 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include "lpsys.h"
 #include "syscfg.h"
@@ -147,9 +148,7 @@ void pbl_soc_early_init(void) {
               HPSYS_AON(WER));
 
   // Deep WFI clocks: HRC48, HCLK = 48 MHz / 12 = 4 MHz, PCLK1 = 4 MHz, PCLK2 = 2 MHz.
-  // TODO(SF32LB52): to use deep WFI when audio is ON, HCLK needs to remain
-  // at 48MHz (div=1). Also, clock needs to be forced ON during deep WFI
-  // (FORCE_HP bit in HPSYS_RCC_DBGR register)
+  // For audio, pbl_clk_sf32lb_deepwfi_audio_hold() keeps HCLK at 48 MHz and the clocks on.
   pbl_modifyl(HPSYS_RCC_DWCFGR_SEL_SYS_LP | HPSYS_RCC_DWCFGR_SEL_SYS_MASK |
                   HPSYS_RCC_DWCFGR_HDIV_MASK | HPSYS_RCC_DWCFGR_PDIV1_MASK |
                   HPSYS_RCC_DWCFGR_PDIV2_MASK,

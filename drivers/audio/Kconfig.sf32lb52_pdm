@@ -13,6 +13,15 @@ config AUDIO_SF32LB52_PDM
       Capture from digital microphones on the SF32LB52 and SF32LB57 PDM
       interface.
 
+config AUDIO_SF32LB52_PDM_LOW_POWER
+    bool "Low-power capture"
+    default y
+    depends on AUDIO_SF32LB52_PDM && SOC_SF32LB52
+    help
+      For streams that ask for low power, clock the microphones at 0.8 MHz
+      instead of 1.6 MHz and let the CPU enter deep WFI between periods.
+      The others are captured as without this. Not measured on hardware.
+
 config AUDIO_SF32LB52_PDM_IRQ_PRIO
     int "Interrupt priority"
     default 0

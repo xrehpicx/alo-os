@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+/* Modified for alo os by Raj Sharma, 2026. */
 
 #include <errno.h>
 #include <stddef.h>
@@ -788,6 +789,47 @@ void pbl_clk_sf32lb_deepwfi_release(void) {
   }
   pbl_irq_unlock();
 }
+
+#ifdef CONFIG_SOC_SF32LB52
+static uint32_t s_audio_holds;
+static uint32_t s_audio_saved;
+
+int pbl_clk_sf32lb_deepwfi_audio_hold(void) {
+  const uint32_t dwcfgr = s_base + SF32LB52_HPSYS_RCC_DWCFGR_OFFSET;
+
+  pbl_irq_lock();
+  if (s_audio_holds++ == 0U) {
+    s_audio_saved = pbl_readl(dwcfgr);
+    // HCLK and PCLK1 at the 48 MHz of HRC48, PCLK2 at half of it
+    pbl_writel((s_audio_saved & ~(HPSYS_RCC_DWCFGR_HDIV_MASK | HPSYS_RCC_DWCFGR_PDIV1_MASK |
+                                  HPSYS_RCC_DWCFGR_PDIV2_MASK)) |
+                   PBL_FIELD_PREP(HPSYS_RCC_DWCFGR_HDIV_MASK, 1U) |
+                   PBL_FIELD_PREP(HPSYS_RCC_DWCFGR_PDIV1_MASK, 0U) |
+                   PBL_FIELD_PREP(HPSYS_RCC_DWCFGR_PDIV2_MASK, 1U),
+               dwcfgr);
+    pbl_modifyl(0U, HPSYS_RCC_DBGR_FORCE_HP, s_base + SF32LB52_HPSYS_RCC_DBGR_OFFSET);
+  }
+  pbl_irq_unlock();
+
+  return 0;
+}
+
+void pbl_clk_sf32lb_deepwfi_audio_release(void) {
+  pbl_irq_lock();
+  if (s_audio_holds > 0U && --s_audio_holds == 0U) {
+    pbl_modifyl(HPSYS_RCC_DBGR_FORCE_HP, 0U, s_base + SF32LB52_HPSYS_RCC_DBGR_OFFSET);
+    pbl_writel(s_audio_saved, s_base + SF32LB52_HPSYS_RCC_DWCFGR_OFFSET);
+  }
+  pbl_irq_unlock();
+}
+#else
+int pbl_clk_sf32lb_deepwfi_audio_hold(void) {
+  return -ENOTSUP;
+}
+
+void pbl_clk_sf32lb_deepwfi_audio_release(void) {
+}
+#endif
 
 static struct pbl_clk_sf32lb_hxt48_state s_idle_hxt48;
 
