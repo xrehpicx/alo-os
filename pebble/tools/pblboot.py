@@ -1,7 +1,9 @@
 # Copyright (c) 2025 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for alo os by Raj Sharma, 2026.
 
 import datetime
+import os
 import re
 import struct
 import zlib
@@ -44,8 +46,11 @@ def boot_priority(tag=None, commit_timestamp=None):
             | (commit_timestamp & 0xFFFFFFFF)
         )
 
-    now = datetime.datetime.now(datetime.UTC)
-    return (PRIORITY_BAND_DEV << 56) | (int(now.timestamp()) & 0xFFFFFFFF)
+    # The two slots of a release are built one after the other but are the same
+    # build: whoever builds them sets one time for both.
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    now = int(epoch or datetime.datetime.now(datetime.UTC).timestamp())
+    return (PRIORITY_BAND_DEV << 56) | (now & 0xFFFFFFFF)
 
 
 def _image(content, offset, priority):

@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
+# Modified for alo os by Raj Sharma, 2026.
 #
 # PebbleOS itself: configures the build for a board and adds the kernel, the
 # SoC, the drivers, the subsystems and the libraries, for the application
@@ -117,7 +118,7 @@ add_custom_command(
   COMMAND ${PBL_TOOLCHAIN_ENV} ${PYTHON_EXECUTABLE} ${PBL_BASE}/tools/cmake/generate.py version
           --template ${PBL_BASE}/include/pbl/version.h.in
           --output ${version_h}
-  DEPENDS ${PBL_BASE}/include/pbl/version.h.in
+  DEPENDS ${PBL_BASE}/include/pbl/version.h.in ${PBL_BASE}/ALO_OS_VERSION
   WORKING_DIRECTORY ${PBL_BASE}
   COMMENT "Checking the firmware version"
   VERBATIM
