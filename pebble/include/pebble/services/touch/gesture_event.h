@@ -16,7 +16,10 @@ typedef enum GestureEventType {
   GestureEvent_Tap,
   /** Double tap. */
   GestureEvent_DoubleTap,
+  /** A palm covers the screen. */
   GestureEvent_Palm,
+  /** The palm lifted. */
+  GestureEvent_PalmRelease,
 } GestureEventType;
 
 /** @brief Gesture event data. */

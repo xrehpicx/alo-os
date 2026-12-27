@@ -338,6 +338,7 @@ static void prv_work(struct pbl_work *work) {
   uint16_t gesture_code = 0U;
   bool report_gesture = false;
   bool report_palm = false;
+  bool report_palm_release = false;
   uint8_t gesture;
   uint16_t x;
   uint16_t y;
@@ -396,6 +397,7 @@ static void prv_work(struct pbl_work *work) {
   // The gesture register holds its last value, so a palm reads back as one on every sample it
   // produces, its liftoff included; latch it instead.
   if (!down) {
+    report_palm_release = state->palm_down;
     state->palm_down = false;
   } else if (gesture == CST816_GESTURE_PALM && !state->palm_down) {
     state->palm_down = true;
@@ -415,6 +417,10 @@ static void prv_work(struct pbl_work *work) {
 
   if (report_palm) {
     pbl_touch_report_gesture(&cst->touch, PBL_INPUT_GES_PALM, x, y);
+  }
+
+  if (report_palm_release) {
+    pbl_touch_report_gesture(&cst->touch, PBL_INPUT_GES_PALM_RELEASE, x, y);
   }
 
   pbl_touch_report(&cst->touch, down, x, y);

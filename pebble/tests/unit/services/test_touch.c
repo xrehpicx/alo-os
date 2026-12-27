@@ -691,3 +691,10 @@ PBL_TEST(touch, watchface_does_not_power_the_sensor) {
   prv_unsubscribe(PebbleTask_App);
   pbl_test_assert(!s_touch_sensor_enabled);
 }
+
+PBL_TEST(touch, palm_comes_and_goes) {
+  touch_handle_gesture(TouchGesture_Palm, 10, 20);
+  pbl_test_assert_eq(s_last_gesture.type, GestureEvent_Palm);
+  touch_handle_gesture(TouchGesture_PalmRelease, 10, 20);
+  pbl_test_assert_eq(s_last_gesture.type, GestureEvent_PalmRelease);
+}

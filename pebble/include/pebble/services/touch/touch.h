@@ -131,6 +131,8 @@ typedef enum TouchGesture {
   /** Double tap. */
   TouchGesture_DoubleTap,
   TouchGesture_Palm,
+  /** The palm lifted. */
+  TouchGesture_PalmRelease,
 } TouchGesture;
 
 /**

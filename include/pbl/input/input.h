@@ -91,6 +91,8 @@ enum : uint16_t {
   PBL_INPUT_GES_TAP,
   PBL_INPUT_GES_DOUBLE_TAP,
   PBL_INPUT_GES_PALM,
+  /** The palm of the last @ref PBL_INPUT_GES_PALM lifted. */
+  PBL_INPUT_GES_PALM_RELEASE,
 };
 
 /** @brief Input event. */

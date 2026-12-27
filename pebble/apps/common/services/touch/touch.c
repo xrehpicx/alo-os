@@ -384,6 +384,9 @@ void touch_handle_gesture(TouchGesture gesture, int16_t x, int16_t y) {
     case TouchGesture_Palm:
       prv_put_gesture_event(GestureEvent_Palm, x, y);
       break;
+    case TouchGesture_PalmRelease:
+      prv_put_gesture_event(GestureEvent_PalmRelease, x, y);
+      break;
     default:
       break;
   }
@@ -447,6 +450,9 @@ static void prv_input_cb(const struct pbl_input_event *evt, void *user_data) {
           break;
         case PBL_INPUT_GES_PALM:
           s_report.gesture = TouchGesture_Palm;
+          break;
+        case PBL_INPUT_GES_PALM_RELEASE:
+          s_report.gesture = TouchGesture_PalmRelease;
           break;
         default:
           return;

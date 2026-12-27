@@ -277,6 +277,9 @@ static void prv_touch_gesture(void *data, void *context) {
     touch_session_reset();
     return;
   }
+  if (gesture.type == GestureEvent_PalmRelease) {
+    return;
+  }
   s_touch_contact_engaged = true;
 
   bool wake_on_gesture = false;
