@@ -1346,9 +1346,12 @@ enum alo_write_result alo__handle_control(uint8_t *frame, size_t len, bool bonde
     if (plain == nullptr) {
       return ALO_WRITE_NO_SESSION;
     }
-    prv_handle_command(plain[0], &plain[1], plain_len - 1, counter);
+    const uint8_t opcode = plain[0];
+    prv_handle_command(opcode, &plain[1], plain_len - 1, counter);
     prv_schedule_send(0);
-    prv_changed();
+    if (opcode != ALO_OP_STATUS_REQUEST) {
+      prv_changed(); // Whoever only asks changes nothing, and has nothing drawn again.
+    }
     return ALO_WRITE_OK;
   }
 
