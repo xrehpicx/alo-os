@@ -890,6 +890,16 @@ def test_charger_is_told_and_is_no_wrist(dut, wrist):
         dut.set_battery(100, charging=False)
 
 
+def test_battery_is_told_without_being_asked(dut, wrist):
+    dut.set_battery(80)
+    try:
+        wrist.wait(Op.STATUS, lambda p: parse_status(p)["battery"] == 80)
+        dut.set_battery(60)
+        wrist.wait(Op.STATUS, lambda p: parse_status(p)["battery"] == 60)
+    finally:
+        dut.set_battery(100)
+
+
 # --- listening --------------------------------------------------------------
 
 LISTEN = (Phone.AMBIENT, Phone.WATCH_MIC)

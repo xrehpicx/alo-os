@@ -84,6 +84,7 @@ static struct {
   uint8_t num_events;
   uint16_t events_sent; //!< Bit per event sent in this session.
   uint16_t send;
+  uint8_t told_battery; //!< Percent, in the last status that was sent.
   uint8_t declines;
   bool unsaved; //!< The state on flash is behind: it is tried again.
   uint16_t phone_state;
@@ -193,8 +194,12 @@ static bool prv_send_status(void) {
     .listening = (uint8_t)alo_listen_state(),
   };
 
-  return prv_send_sealed(ALO_OP_STATUS, payload,
-                         alo_wire_put_status(payload, s_alo.session.version, &status));
+  const bool sent = prv_send_sealed(ALO_OP_STATUS, payload,
+                                    alo_wire_put_status(payload, s_alo.session.version, &status));
+  if (sent) {
+    s_alo.told_battery = battery.charge_percent;
+  }
+  return sent;
 }
 
 static bool prv_send_epoch(uint8_t opcode, const uint8_t *on) {
@@ -861,6 +866,17 @@ void alo__status_changed(void) {
   pbl_mutex_unlock(&s_lock);
   if (tell) {
     prv_schedule_send(0);
+  }
+}
+
+void alo__battery_changed(void) {
+  const uint8_t percent = battery_get_charge_state().charge_percent;
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool news = s_alo.session.open && percent != s_alo.told_battery;
+  pbl_mutex_unlock(&s_lock);
+  if (news) {
+    alo__status_changed();
   }
 }
 

@@ -27,6 +27,7 @@
 #include <pebble/services/accel_manager.h>
 #include <pebble/services/activity/activity.h>
 #include <pebble/services/battery/battery_charger.h>
+#include <pebble/services/battery/battery_state.h>
 #ifdef CONFIG_SERVICE_HRM
 #include <pebble/services/hrm/hrm_ppg.h>
 #endif
@@ -346,6 +347,10 @@ static void prv_battery_connection(void *data, void *context) {
   alo_ui_nightstand((void *)(uintptr_t)(charging && alo_is_paired() && prv_is_evening()));
 }
 
+static void prv_battery_state(void *data, void *context) {
+  alo__battery_changed();
+}
+
 bool alo_softens_alerts(void) {
   return atomic_load(&s_typing) && !alo_is_ghost();
 }
@@ -355,8 +360,13 @@ void alo_sense_init(void) {
     .chan = &battery_connection_chan,
     .fn = prv_battery_connection
   };
+  static struct pbl_wire_subscriber s_state = {
+    .chan = &battery_state_chan,
+    .fn = prv_battery_state
+  };
 
   pbl_wire_subscribe(&s_battery);
+  pbl_wire_subscribe(&s_state);
   alo_sense_update();
 }
 

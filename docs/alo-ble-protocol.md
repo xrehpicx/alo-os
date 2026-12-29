@@ -367,7 +367,8 @@ All on Control, all sealed. The watch answers every command from the app with a 
 ### STATUS
 
 Sent when a session opens and on request. **v2**: also when the charger, `listening` or bit 6 of the
-flags changes.
+flags changes, and from 0.2.3 on when the battery percentage does. So there is no need to ask for it
+again and again: each request costs the watch two notifications.
 
 | Offset | Size | Field |
 | --- | --- | --- |

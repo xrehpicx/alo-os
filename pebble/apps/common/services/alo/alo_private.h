@@ -74,6 +74,8 @@ void alo__ambient_ended(enum alo_record_reason reason);
 //! Encrypts a packet into a frame of ALO_FRAME_MAX bytes. @return Its length, 0 if it may not be.
 size_t alo__seal_audio(const uint8_t *packet, size_t len, uint8_t *frame);
 void alo__status_changed(void);
+//! Tells the app when the percentage is another one, so that it need not ask. On Main.
+void alo__battery_changed(void);
 
 // alo.c, for the audio.
 
